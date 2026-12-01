@@ -5,12 +5,15 @@ import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "./brand";
 import { SPlatformAPI } from "./platform-api";
 import { normalizeSettings, SSettingTab, type SSettings } from "./settings";
 import { PluginDataFile } from "./plugin-data";
+import { OfflineStore } from "./offline-store";
 import { HubView } from "./views/hub-view";
 
 export default class SPlugin extends Plugin {
   settings!: SSettings;
   dataFile!: PluginDataFile;
   backend!: Backend;
+  /** offline cache (catalog, library ids, recent launches, favourites) */
+  offline!: OfflineStore;
   /** Public API for game plugins (see packages/sdk). */
   api!: SPlatformAPI;
 
@@ -18,6 +21,8 @@ export default class SPlugin extends Plugin {
     this.dataFile = new PluginDataFile(this);
     this.settings = normalizeSettings(await this.loadData());
     this.backend = new Backend(this, () => this.settings, this.dataFile);
+    this.offline = new OfflineStore(this);
+    this.backend.beforeSignOut = (key) => this.offline.forget(key);
     this.api = new SPlatformAPI(this);
 
     this.registerView(HUB_VIEW_TYPE, (leaf: WorkspaceLeaf) => new HubView(leaf, this));
@@ -36,6 +41,7 @@ export default class SPlugin extends Plugin {
   onunload(): void {
     this.app.workspace.trigger(PLATFORM_UNLOAD_EVENT);
     this.backend?.teardown();
+    void this.offline?.flushPending();
   }
 
   /** data.json was changed by a sync tool (Obsidian Sync, git, …): take the new settings and reconnect if needed. */
