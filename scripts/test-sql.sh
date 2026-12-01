@@ -28,3 +28,6 @@ for f in supabase/migrations/*.sql; do
   [[ "$f" < "$STAGE1" ]] || run "${DB}_upgrade" "$f" >/dev/null
 done
 run "${DB}_upgrade" supabase/tests/stage1.sql
+
+echo "== rollback of migration 7 (${DB}_upgrade)"
+run "${DB}_upgrade" supabase/tests/stage1_rollback.sql
