@@ -38,6 +38,13 @@ export default class SPlugin extends Plugin {
     this.backend?.teardown();
   }
 
+  /** data.json was changed by a sync tool (Obsidian Sync, git, …): take the new settings and reconnect if needed. */
+  async onExternalSettingsChange(): Promise<void> {
+    this.settings = normalizeSettings(await this.loadData());
+    await this.backend.reconfigure();
+    this.api.notify();
+  }
+
   async saveSettings(reconnect: boolean): Promise<void> {
     await this.dataFile.merge({ ...this.settings });
     if (reconnect) await this.backend.reconfigure();

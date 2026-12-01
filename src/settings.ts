@@ -7,6 +7,9 @@ export interface LinkedGame {
   userId: string;
   name: string;
   linkedAt: number;
+  /** 1.2.0+: server + account (missing in 1.1 records) */
+  accountKey?: string;
+  gameId?: string;
 }
 
 export interface SSettings {
@@ -100,10 +103,10 @@ export class SSettingTab extends PluginSettingTab {
         type: "list",
         heading: "Connected games",
         emptyState: `No game has connected yet. Turn on "Connect to ${PLATFORM_NAME}" in a game's settings.`,
-        items: games.map(([id, g]) => ({
-          name: g.name || id,
-          desc: `Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`,
-          action: () => { p.api.unlink(id); this.refresh(); },
+        items: games.map(([key, g]) => ({
+          name: g.name || g.gameId || key,
+          desc: `Allowed ${new Date(g.linkedAt).toLocaleDateString()}${isOtherAccount(g, st) ? " (for another account or server)" : ""}`,
+          action: () => { p.api.unlinkKey(key); this.refresh(); },
         })),
       },
     ];
@@ -199,11 +202,11 @@ export class SSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Connected games").setHeading();
     const games = Object.entries(p.settings.linkedGames);
     if (!games.length) containerEl.createEl("p", { cls: "setting-item-description", text: "No game has connected yet. Turn on \"Connect to " + PLATFORM_NAME + "\" in a game's settings." });
-    for (const [id, g] of games) {
+    for (const [key, g] of games) {
       new Setting(containerEl)
-        .setName(g.name || id)
-        .setDesc(`Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`)
-        .addButton((b) => b.setButtonText("Disconnect").onClick(() => { p.api.unlink(id); this.refresh(); }));
+        .setName(g.name || g.gameId || key)
+        .setDesc(`Allowed ${new Date(g.linkedAt).toLocaleDateString()}${isOtherAccount(g, st) ? " (for another account or server)" : ""}`)
+        .addButton((b) => b.setButtonText("Disconnect").onClick(() => { p.api.unlinkKey(key); this.refresh(); }));
     }
   }
 }
@@ -216,3 +219,6 @@ export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string }):
   return `Official ${PLATFORM_NAME} server`;
 }
 
+function isOtherAccount(g: LinkedGame, st: { userId: string | null; accountKey: string | null }): boolean {
+  return g.accountKey ? g.accountKey !== st.accountKey : g.userId !== st.userId;
+}
