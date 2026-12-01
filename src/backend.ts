@@ -4,7 +4,7 @@ import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
 import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, type ResolvedServer } from "./server";
-import { freshCaps, routeIngest, type ServerCaps } from "./ingest-route";
+import { freshCaps, isMissingFunction, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
 import type { SSettings } from "./settings";
 import { AVATAR_WEBP, toWebp } from "./image/webp";
@@ -65,6 +65,8 @@ export interface GameReviews {
   mine: { recommend: boolean; body: string | null; created_at: string; updated_at: string } | null;
   reviews: ReviewRow[];
 }
+
+export interface ReviewCursor { before: string; before_user: string }
 
 export interface FriendRow {
   user_id: string;
@@ -310,7 +312,12 @@ export class Backend {
     const { error } = await this.sb().auth.verifyOtp({ email, token: code.trim(), type: "email" });
     if (error) throw error;
   }
+  /** Called with the account key right before an explicit sign-out (the hub drops that account's offline cache). */
+  beforeSignOut: ((accountKey: string) => Promise<void>) | null = null;
+
   async signOut(): Promise<void> {
+    const key = this.status().accountKey;
+    if (key && this.beforeSignOut) { try { await this.beforeSignOut(key); } catch (e) { console.warn(e); } }
     if (this.client) await this.client.auth.signOut();
     this.session = null;
     this.username = null;
@@ -342,8 +349,23 @@ export class Backend {
   async searchUsers(q: string): Promise<UserCard[]> {
     return (await this.rpc<UserCard[] | null>("search_users", { p_query: q, p_limit: 20 })) ?? [];
   }
-  async friends(): Promise<FriendRow[]> {
-    return (await this.rpc<FriendRow[] | null>("my_friends")) ?? [];
+  /** Up to `limit` friends and requests (my_friends_page, migration 7; older servers: the whole my_friends list). */
+  async friends(limit = 200, offset = 0): Promise<FriendRow[]> {
+    try {
+      return (await this.rpc<FriendRow[] | null>("my_friends_page", { p_limit: limit, p_offset: offset })) ?? [];
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      const all = (await this.rpc<FriendRow[] | null>("my_friends")) ?? [];
+      return all.slice(offset, offset + limit);
+    }
+  }
+
+  /** Ids of the games in my library: a tiny select instead of the whole profile. */
+  async libraryIds(): Promise<string[]> {
+    const uid = this.requireUser();
+    const res: { data: unknown; error: unknown } = await this.sb().from("user_library").select("game_id").eq("user_id", uid).limit(1000);
+    if (res.error) throw toError(res.error);
+    return ((res.data ?? []) as { game_id: string }[]).map((r) => r.game_id);
   }
 
   // ---------- writes ----------
@@ -388,6 +410,18 @@ export class Backend {
     return url;
   }
 
+  /** Unread count and the newest notifications in one request (migration 7); two requests on older servers. */
+  async notificationSummary(limit = 20, before?: number): Promise<{ unread: number; items: NoticeRow[] }> {
+    try {
+      const r = await this.rpc<{ unread?: number; items?: NoticeRow[] } | null>("my_notifications_summary", { p_limit: limit, p_before: before ?? null });
+      return { unread: Number(r?.unread ?? 0), items: r?.items ?? [] };
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      const [items, unread] = await Promise.all([this.notifications(limit), this.unreadNotificationCount()]);
+      return { unread, items };
+    }
+  }
+
   async notifications(limit = 40): Promise<NoticeRow[]> {
     return (await this.rpc<NoticeRow[] | null>("my_notifications", { p_limit: limit })) ?? [];
   }
@@ -396,6 +430,24 @@ export class Backend {
   }
   async markNotificationsRead(ids?: number[]): Promise<number> {
     return (await this.rpc<number | null>("mark_notifications_read", { p_ids: ids ?? null })) ?? 0;
+  }
+
+  /**
+   * One page of reviews (newest first). `next` is the cursor for the following page, or null at the end.
+   * Older servers (no get_game_reviews_page) return their first 50 reviews and no cursor.
+   */
+  async gameReviewsPage(gameId: string, cursor?: ReviewCursor | null, limit = 20): Promise<GameReviews & { next: ReviewCursor | null }> {
+    try {
+      const r = await this.rpc<(GameReviews & { next?: ReviewCursor | null }) | null>("get_game_reviews_page", {
+        p_game_id: gameId, p_limit: limit, p_before: cursor?.before ?? null, p_before_user: cursor?.before_user ?? null,
+      });
+      if (!r) return { game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null };
+      return { ...r, next: r.next ?? null };
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      if (cursor) return { game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null };
+      return { ...(await this.gameReviews(gameId)), next: null };
+    }
   }
 
   async gameReviews(gameId: string): Promise<GameReviews> {
