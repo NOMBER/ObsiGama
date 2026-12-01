@@ -177,8 +177,8 @@ SDK 0.2.0 work with hub 1.1.0.
   - tests that assert the SDK writes only `obsigama-sync.json` must also allow `obsigama-sync.json.bak`;
   - tests that read a snapshot's `sum` totals right after offline runs must add the deltas sent in the same request
     (the snapshot now carries `local total − pending deltas`; the server total is the same).
-  The SDK uses `window.setTimeout` (since 0.1.1); tests in plain Node should inject `setTimer`/`clearTimer`
-  or define `window`, otherwise retries are only logged.
+  In plain Node tests (no `window`) the SDK saves right away and skips retry timers instead of failing; inject
+  `setTimer`/`clearTimer` to test retries.
 
 ## The two existing games
 
