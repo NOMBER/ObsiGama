@@ -485,6 +485,7 @@ export class SClient {
   private saveSoon(): void {
     if (this.saveTimer != null || this.destroyed) return;
     this.saveTimer = this.timer(() => { this.saveTimer = null; void this.persist(); }, 1000);
+    if (this.saveTimer == null) void this.persist(); // no timer available: save right away instead of never
   }
 
   private scheduleRetry(ms: number): void {
@@ -498,11 +499,15 @@ export class SClient {
 
   private timer(cb: () => void, ms: number): unknown {
     if (this.opts.setTimer) return this.opts.setTimer(cb, ms);
-    return window.setTimeout(cb, ms); // popout-safe; tests inject setTimer
+    try {
+      return window.setTimeout(cb, ms); // popout-safe; tests inject setTimer
+    } catch {
+      return null; // no window (a game's tests in plain Node): no retry timer, nothing else is affected
+    }
   }
   private clear(h: unknown): void {
     if (this.opts.clearTimer) this.opts.clearTimer(h);
-    else window.clearTimeout(h as number);
+    else if (h != null) { try { window.clearTimeout(h as number); } catch { /* no window */ } }
   }
 
   private safe(fn: () => void): void {
