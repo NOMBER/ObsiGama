@@ -7,6 +7,7 @@ import iconHellvault from "../assets/games/hellvault.webp";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame, FriendRow, GameReviews, NoticeRow, Profile } from "../backend";
 import { noticeText } from "../notice-text";
+import { trustedImageUrl } from "../image-trust";
 import {
   enablePlugin, executeCommand, installUrl, listPluginCommandIds, openUrl,
   pluginState, resolveLaunchCommand, type CommandDir,
@@ -650,7 +651,8 @@ export class HubView extends ItemView {
       const row = body.createDiv({ cls: "s-badges" });
       for (const b of p.badges) {
         const el = row.createDiv({ cls: "s-badge", attr: { title: `${b.description ?? ""}\n${fmtDate(b.awarded_at)}` } });
-        if (b.icon_url) el.createEl("img", { attr: { src: b.icon_url, alt: "", loading: "lazy", width: "20", height: "20" } });
+        const icon = this.safeImage(b.icon_url);
+        if (icon) el.createEl("img", { attr: { src: icon, alt: "", loading: "lazy", width: "20", height: "20" } });
         else setIcon(el.createSpan(), "award");
         el.createSpan({ text: b.name });
       }
@@ -738,11 +740,13 @@ export class HubView extends ItemView {
         avatarMsg.setText("");
         const ok = avatarRow.createSpan({ cls: "s-saved", text: "Avatar updated" });
         window.setTimeout(() => ok.remove(), 2500);
+        const safe = this.safeImage(url);
         const img = head.querySelector("img.s-avatar");
-        if (img) (img as HTMLImageElement).src = url;
+        if (!safe) { /* keep the old picture */ }
+        else if (img) (img as HTMLImageElement).src = safe;
         else {
           head.querySelector(".s-avatar")?.remove();
-          const pic = head.createEl("img", { cls: "s-avatar", attr: { src: url, alt: "" } });
+          const pic = head.createEl("img", { cls: "s-avatar", attr: { src: safe, alt: "" } });
           head.insertBefore(pic, head.firstChild);
         }
       } catch (e) {
@@ -785,18 +789,27 @@ export class HubView extends ItemView {
     };
   }
 
+  /** Bundled icon first (no request at all), otherwise the server's stored WebP. */
   private gamePic(parent: HTMLElement, g: { id?: string; game_id?: string; name: string; icon_url: string | null }, cls: string): void {
     const id = g.id ?? g.game_id ?? "";
-    const local = LOCAL_ICONS[id];
-    this.pic(parent, g.icon_url || local || null, g.name, cls, local && g.icon_url ? local : undefined);
+    this.pic(parent, LOCAL_ICONS[id] ?? g.icon_url, g.name, cls);
   }
 
-  private pic(parent: HTMLElement, url: string | null, name: string, cls: string, fallback?: string): void {
-    if (url) {
-      const img = parent.createEl("img", { cls, attr: { src: url, alt: "", loading: "lazy" } });
-      if (fallback && fallback !== url) {
-        img.addEventListener("error", () => { img.src = fallback; }, { once: true });
-      }
+  /** Only the server's own public storage or bundled images; nothing from the network while offline. */
+  private safeImage(url: string | null | undefined): string | null {
+    const st = this.plugin.backend.status();
+    const safe = trustedImageUrl(url, this.plugin.backend.serverInfo().url);
+    if (!safe) return null;
+    return safe.startsWith("data:") || st.online ? safe : null;
+  }
+
+  private pic(parent: HTMLElement, url: string | null, name: string, cls: string): void {
+    const safe = this.safeImage(url);
+    if (safe) {
+      const img = parent.createEl("img", { cls, attr: { src: safe, alt: "", loading: "lazy" } });
+      img.addEventListener("error", () => {
+        img.replaceWith(createDiv({ cls: cls + " s-placeholder", text: (name || "?").slice(0, 1).toUpperCase() }));
+      }, { once: true });
     } else {
       parent.createDiv({ cls: cls + " s-placeholder", text: (name || "?").slice(0, 1).toUpperCase() });
     }
