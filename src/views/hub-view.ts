@@ -52,7 +52,7 @@ export class HubView extends ItemView {
   async onOpen(): Promise<void> {
     this.unsub = this.plugin.backend.onChange(() => {
       const s = this.plugin.backend.status();
-      const key = `${s.online}|${s.configured}|${s.userId}|${s.username}`;
+      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}`;
       if (key === this.lastAuthKey) return;
       if (s.userId !== this.lastAuthKey.split("|")[2]) this.cache.clear();
       this.lastAuthKey = key;
@@ -110,6 +110,12 @@ export class HubView extends ItemView {
       box.createEl("p", { text: `${PLATFORM_NAME} is offline. The "Online / sync" switch is off, so nothing is sent or loaded. Games keep working and their results wait.` });
       box.createEl("button", { text: "Go online", cls: "mod-cta" }).onclick = () => void this.plugin.setOnline(true);
       return;
+    }
+    if (st.serverProblem) {
+      // invalid custom fields: the built-in server is used; say so instead of failing with "Server is not configured"
+      const warn = body.createDiv({ cls: "s-warn" });
+      warn.createSpan({ text: st.serverProblem + " " });
+      warn.createEl("button", { text: "Open settings" }).onclick = () => this.plugin.openSettings();
     }
     if (!st.configured) {
       const box = body.createDiv({ cls: "s-empty" });

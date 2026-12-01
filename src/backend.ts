@@ -3,7 +3,8 @@ import { createClient, type Session, type SupabaseClient } from "@supabase/supab
 import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
-import { isSecretKey, serverOf } from "./server";
+import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, type ResolvedServer } from "./server";
+import { freshCaps, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
 import type { SSettings } from "./settings";
 import { AVATAR_WEBP, toWebp } from "./image/webp";
@@ -14,6 +15,12 @@ export interface BackendStatus {
   signedIn: boolean;
   userId: string | null;
   username: string | null;
+  /** server + user (see PlatformStatus.accountKey); null when signed out */
+  accountKey: string | null;
+  /** true when the player's own server is used */
+  customServer: boolean;
+  /** why the custom server fields were ignored (the built-in server is used meanwhile) */
+  serverProblem: string | null;
 }
 
 export interface CatalogGame {
@@ -109,11 +116,15 @@ export interface Profile {
   activity?: { kind: string; game_id: string | null; ref: string | null; payload: Record<string, unknown>; created_at: string; friend: string | null }[];
 }
 
-const SESSION_KEY = "obsigama-auth";
+const LEGACY_SESSION_KEY = "obsigama-auth";
 
 export class Backend {
   private client: SupabaseClient | null = null;
   private clientKey = "";
+  private server: ResolvedServer | null = null;
+  /** bumped by every reconfigure/teardown; an older reconfigure that finishes late must not install its client */
+  private generation = 0;
+  private caps: ServerCaps = freshCaps();
   private session: Session | null = null;
   private username: string | null = null;
   private listeners = new Set<() => void>();
@@ -121,82 +132,136 @@ export class Backend {
 
   constructor(private plugin: Plugin, private settings: () => SSettings, private data: PluginDataFile) {}
 
-  /** (Re)creates or drops the client according to the settings. */
+  /** (Re)creates or drops the client according to the settings. Safe to call concurrently: the newest call wins. */
   async reconfigure(): Promise<void> {
     const s = this.settings();
     const srv = serverOf(s);
     const key = `${s.online}|${srv.url}|${srv.key}`;
     if (key === this.clientKey && (this.client || !s.online)) return;
     this.teardown();
+    const gen = this.generation;
     this.clientKey = key;
+    this.server = srv;
+    if (srv.problem) console.warn(`[${PLATFORM_NAME}] ${srv.problem}`);
     if (s.online && this.configured()) {
-      await this.migrateLegacySession();
+      const storageKey = sessionKeyFor(srv.url);
+      await this.migrateSessions();
+      if (gen !== this.generation) return;
       const storage = {
         getItem: (k: string) => this.data.getAuth(k),
         setItem: (k: string, v: string) => this.data.setAuth(k, v),
         removeItem: (k: string) => this.data.removeAuth(k),
       };
-      this.client = createClient(srv.url, srv.key, {
-        auth: { storage, storageKey: SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+      const client = createClient(srv.url, srv.key, {
+        auth: { storage, storageKey, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
         global: { fetch: makeFetch(() => this.settings().online) },
       });
-      const { data } = this.client.auth.onAuthStateChange((_ev, session) => {
+      this.client = client;
+      const { data } = client.auth.onAuthStateChange((_ev, session) => {
+        if (gen !== this.generation) return;
         const changed = session?.user.id !== this.session?.user.id;
         this.session = session;
-        if (changed) { this.username = null; if (session) void this.loadUsername(); }
+        if (changed) { this.username = null; if (session) { void this.loadUsername(); void this.probeServer(); } }
         this.emit();
       });
       this.unsubAuth = () => data.subscription.unsubscribe();
       try {
-        const { data: sd } = await this.client.auth.getSession();
+        const { data: sd } = await client.auth.getSession();
+        if (gen !== this.generation) return;
         this.session = sd.session;
-        if (this.session) await this.loadUsername();
+        if (this.session) { await this.loadUsername(); void this.probeServer(); }
       } catch (e) {
-        console.warn("[GAMA Hub] session restore failed", e);
+        console.warn(`[${PLATFORM_NAME}] session restore failed`, e);
       }
     }
-    this.emit();
+    if (gen === this.generation) this.emit();
   }
 
   teardown(): void {
+    this.generation++;
     this.unsubAuth?.();
     this.unsubAuth = null;
     if (this.client) {
-      try { void this.client.auth.stopAutoRefresh().catch(() => undefined); } catch { /* ignore */ }
+      const c = this.client;
+      try { void c.auth.stopAutoRefresh().catch(() => undefined); } catch { /* ignore */ }
     }
     this.client = null;
     this.clientKey = "";
     this.session = null;
     this.username = null;
+    this.caps = freshCaps();
   }
 
-  /** Move a session written by 1.0.2 (app.loadLocalStorage) into plugin data, once. */
-  private async migrateLegacySession(): Promise<void> {
+  /**
+   * Sessions are kept per server (1.2.0). Moves older sessions where they belong, once:
+   * - 1.0.2 kept the session in app localStorage;
+   * - 1.1 kept every server's session under "obsigama-auth". It stays there for the built-in server;
+   *   a session issued by another server is moved to that server's own key.
+   */
+  private async migrateSessions(): Promise<void> {
     try {
-      if (await this.data.getAuth(SESSION_KEY)) return;
-      const raw: unknown = this.plugin.app.loadLocalStorage(SESSION_KEY);
-      if (raw == null) return;
-      const value = typeof raw === "string" ? raw : JSON.stringify(raw);
-      if (!value || value === "null") return;
-      await this.data.setAuth(SESSION_KEY, value);
-      this.plugin.app.saveLocalStorage(SESSION_KEY, null);
+      if (!(await this.data.getAuth(LEGACY_SESSION_KEY))) {
+        const raw: unknown = this.plugin.app.loadLocalStorage(LEGACY_SESSION_KEY);
+        const value = raw == null ? "" : typeof raw === "string" ? raw : JSON.stringify(raw);
+        if (value && value !== "null") {
+          await this.data.setAuth(LEGACY_SESSION_KEY, value);
+          this.plugin.app.saveLocalStorage(LEGACY_SESSION_KEY, null);
+        }
+      }
+      const legacy = await this.data.getAuth(LEGACY_SESSION_KEY);
+      if (!legacy) return;
+      const issuer = issuerUrl(legacy);
+      if (!issuer) return;
+      const target = sessionKeyFor(issuer);
+      if (target === LEGACY_SESSION_KEY) return; // a session of the built-in server: already in place
+      if (!(await this.data.getAuth(target))) await this.data.setAuth(target, legacy);
+      await this.data.removeAuth(LEGACY_SESSION_KEY);
     } catch (e) {
-      console.warn("[ObsiGama] could not migrate the saved session", e);
+      console.warn(`[${PLATFORM_NAME}] could not migrate the saved session`, e);
     }
   }
 
+  /** Learns what the server supports (cheap, one anonymous RPC). An old server just lacks it. */
+  private async probeServer(): Promise<void> {
+    const client = this.client, gen = this.generation;
+    if (!client || this.caps.v2 !== null) return;
+    try {
+      const res: { data: unknown; error: unknown } = await client.rpc("server_info");
+      const { data, error } = res;
+      if (gen !== this.generation || error) return;
+      const schema = Number((data as { schema?: unknown } | null)?.schema ?? 0);
+      if (schema >= 7 && this.caps.v2 === null) { this.caps.v2 = true; this.emit(); }
+    } catch { /* offline or old server: decided on the first sync */ }
+  }
+
+  /** ingest_batch_v2 is known to work on this server (PlatformAPI then offers batched events to games). */
+  supportsBatchedEvents(): boolean {
+    return this.caps.v2 === true;
+  }
+
+  /** The server in use and why custom fields were ignored, for settings and the hub. */
+  serverInfo(): ResolvedServer {
+    return this.server ?? serverOf(this.settings());
+  }
+
+  /** Always true with the built-in server; the check stays as a last line of defence against a secret key. */
   configured(): boolean {
     const { url, key } = serverOf(this.settings());
-    return /^https:\/\/.+/.test(url) && key.length > 20 && !isSecretKey(key);
+    return /^https?:\/\/.+/.test(url) && key.length > 20 && !isSecretKey(key);
   }
 
   status(): BackendStatus {
+    const srv = this.serverInfo();
+    const userId = this.client ? this.session?.user.id ?? null : null;
     return {
       online: this.settings().online,
       configured: this.configured(),
       signedIn: !!this.client && !!this.session,
-      userId: this.client ? this.session?.user.id ?? null : null,
+      userId,
       username: this.username,
+      accountKey: userId ? accountKey(srv.url, userId) : null,
+      customServer: srv.custom,
+      serverProblem: srv.problem,
     };
   }
 
@@ -212,7 +277,10 @@ export class Backend {
   /** The client, or an error explaining why there is none. */
   sb(): SupabaseClient {
     if (!this.settings().online) throw new OfflineError();
-    if (!this.client) throw new Error(`Server is not configured. Check the custom server fields in ${PLATFORM_NAME} settings.`);
+    if (!this.client) {
+      const p = this.serverInfo().problem;
+      throw new Error(p ?? `${PLATFORM_NAME} is still connecting to the server. Try again in a moment.`);
+    }
     return this.client;
   }
 
@@ -343,8 +411,11 @@ export class Backend {
   }
 
   /** Sync RPC used by game plugins through the PlatformAPI. */
-  async ingest(gameId: string, manifestVersion: number, events: unknown[]): Promise<Record<string, unknown>> {
-    return (await this.rpc<Record<string, unknown> | null>("ingest_batch", { p_game_id: gameId, p_manifest_version: manifestVersion, p_events: events })) ?? {};
+  async ingest(gameId: string, manifestVersion: number, events: unknown[], client: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const before = this.caps.v2;
+    const data = await routeIngest((fn, args) => this.rpc(fn, args), this.caps, Date.now(), gameId, manifestVersion, events, client);
+    if (before !== this.caps.v2) this.emit();
+    return data;
   }
 
   private requireUser(): string {

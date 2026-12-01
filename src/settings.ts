@@ -1,6 +1,6 @@
 import { App, Notice, PluginSettingTab, Setting, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SUPABASE_URL, PLATFORM_NAME } from "./brand";
-import { isSecretKey } from "./server";
+import { serverOf } from "./server";
 import type SPlugin from "./main";
 
 export interface LinkedGame {
@@ -63,6 +63,10 @@ export class SSettingTab extends PluginSettingTab {
           {
             name: "Official server",
             desc: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.`,
+          },
+          {
+            name: "Server in use",
+            desc: serverLine(p.settings),
           },
           {
             name: "Supabase project URL",
@@ -133,12 +137,11 @@ export class SSettingTab extends PluginSettingTab {
 
   private async applyServer(): Promise<void> {
     const p = this.plugin;
-    if (isSecretKey(p.settings.supabaseAnonKey)) {
-      new Notice("That looks like a secret key. Use the publishable key.");
-      return;
-    }
+    const srv = serverOf(p.settings);
     await p.saveSettings(true);
-    new Notice(`${PLATFORM_NAME}: server settings applied`);
+    // incomplete or invalid custom fields never leave the hub without a server: the built-in one is used meanwhile
+    new Notice(srv.problem ? `${PLATFORM_NAME}: ${srv.problem}` : `${PLATFORM_NAME}: connected to ${srv.custom ? "your server" : "the official server"}`, srv.problem ? 10000 : 4000);
+    this.refresh();
   }
 
   private async onAccount(): Promise<void> {
@@ -166,6 +169,7 @@ export class SSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName("Advanced: custom server").setHeading();
     containerEl.createEl("p", { cls: "setting-item-description", text: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.` });
+    new Setting(containerEl).setName("Server in use").setDesc(serverLine(p.settings));
     new Setting(containerEl)
       .setName("Supabase project URL")
       .setDesc("Project Settings → API → Project URL.")
@@ -203,3 +207,12 @@ export class SSettingTab extends PluginSettingTab {
     }
   }
 }
+
+/** One line for settings: which server is used, and why the custom fields are ignored if they are. */
+export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string }): string {
+  const srv = serverOf(s);
+  if (srv.custom) return `Your server: ${srv.url}`;
+  if (srv.problem) return `Official server (${srv.problem.replace(/ Using the built-in .*$/, "")} Fix the fields or clear both, then press Apply.)`;
+  return `Official ${PLATFORM_NAME} server`;
+}
+
