@@ -44,8 +44,22 @@ npm run build && npm run lint && npm test   # or: npm run check
 PGHOST=… PGPORT=… PGUSER=postgres bash scripts/test-sql.sh   # scratch Postgres 15+, never production
 ```
 
-`main.js` is committed (the directory reads it from releases, but the repo keeps the current build): rebuild it with
-`npm run build` in the same commit as source changes that affect the bundle.
+`main.js` is **not** committed (`.gitignore`); the `Release` workflow builds it from the tag. `npm run build` must pass.
+
+## Documents
+
+| File | Read when |
+|---|---|
+| `docs/DEVELOPMENT_STATUS.md` | always first: what was done last, open problems, where to continue |
+| `docs/ROADMAP.md` | planning a stage |
+| `docs/ARCHITECTURE.md` | changing hub, SDK or data flow |
+| `docs/DATABASE_MIGRATIONS.md` | adding or applying SQL; backup and rollback |
+| `docs/SECURITY.md` | keys, sessions, consent, network, images |
+| `docs/TESTING.md` | running or adding tests (scratch Postgres recipe) |
+| `docs/SUPABASE_BUDGET.md` | anything that adds requests, rows or storage |
+| `docs/DESIGN_SYSTEM.md` | UI work (Stage II+) |
+| `docs/CLOUD_SAVES.md` | Stage VI |
+| `INTEGRATION.md` | SDK or game-facing API changes |
 
 ## After every stage, update `docs/DEVELOPMENT_STATUS.md` with
 

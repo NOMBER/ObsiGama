@@ -28,7 +28,7 @@ profiles, achievements → Leaderboards and challenges → Replay → Cloud Save
 - [x] Request optimisation: TTL + LRU cache, in-flight dedupe, fewer requests per screen, focus-aware notifications
 - [x] Built-in server fallback when the custom server fields are invalid (the "Server is not configured" bug)
 - [x] README migration order, docs listed in `AGENTS.md`
-- [ ] Owner: review PR, back up, apply migration 7, manual test in a test vault, then release
+- [ ] Owner: review the PR, back up, apply migration 7, manual test in a test vault (`docs/TESTING.md`), then release
 
 ## Stage II: Global Redesign (2.0.0), main points
 
@@ -36,11 +36,11 @@ Split `src/views/hub-view.ts` into modules (shell/navigation, dashboard, library
 notifications, shared components) before adding screens. Design tokens from `docs/DESIGN_SYSTEM.md` (ObsiGama Dark,
 Light, native Obsidian theme), all CSS scoped under `.s-hub`. Left navigation, dashboard, library grid/list with
 favourites, hidden games, search, sort, filters. Localisation (en, ru, auto) with central dictionaries.
-The offline library data model from Stage I (`src/offline/`) is the base for the new library screen.
+The offline library data model from Stage I (`src/offline.ts`, `src/offline-store.ts`) is the base for the new library screen.
 
 ## Later stages: notes carried from Stage I
 
-- Replay (IV) needs per-day aggregates; Stage I session rollups are already grouped per client day.
+- Replay (V) needs per-day aggregates; Stage I session roll-ups are already grouped per UTC day.
 - `ingest_log` and `scores` grow per event; a retention policy must keep idempotency keys longer than the longest
   realistic offline period (see `docs/SUPABASE_BUDGET.md`). No automatic deletion in production without approval.
 - Cloud Saves (VI) must measure the real save files of both games first (`docs/CLOUD_SAVES.md`).

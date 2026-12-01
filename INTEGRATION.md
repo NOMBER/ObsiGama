@@ -148,13 +148,30 @@ never deleted) and submit it again.
 - Discovery: `app.plugins.getPlugin("obsigama")?.api` (undocumented Obsidian API, guarded) plus the workspace
   events `obsigama:ready` / `obsigama:unload`, so load order doesn't matter.
 - The SDK hands batches to ObsiGama (`api.submit`). ObsiGama checks its master switch, the session and the player's consent for
-  this game, then calls the `ingest_batch` Postgres function with the player's JWT.
+  this game, then calls `ingest_batch_v2` (servers with migration 7) or `ingest_batch` (older servers) with the player's JWT.
 - `ingest_batch` (SECURITY DEFINER): dedups by `(user, idem)`, rate-limits (1,000 events / 10 min), clamps
   stats per the registered manifest, rejects out-of-bounds scores, records runs, unlocks stat-rule achievements,
   bumps counters, awards badges, writes activity, and returns per-event results + new unlocks + new badges + the
   account's stats for this game.
 - Trust model: anything in a plugin can be read and modified, so the server never trusts the client for rules it
   can check itself. For single-player offline games this is plausibility checking, not real anti-cheat.
+
+## SDK 0.2.0 (ObsiGama 1.2.0): what changed for games
+
+Protocol 1 is unchanged; everything is additive, so games on SDK 0.1.x keep working with hub 1.2.0, and games on
+SDK 0.2.0 work with hub 1.1.0.
+
+- **No lost runs:** sessions and deltas are never dropped by a snapshot or by a full queue. A snapshot sends
+  `local total − deltas still waiting`, so nothing is counted twice even if a request was lost.
+- **Long offline:** above 500 queued events, runs are rolled up per day (`sessions`) and deltas per stat (`n` = number
+  of runs). The hub sends roll-ups whole when it advertises `features: ["batched-events"]`; otherwise the SDK splits them
+  into per-run events (`<idem>.0`, `<idem>.1`, …) that every server counts exactly. The queue never exceeds 2,000.
+- **Accounts:** every event is tagged with the account it was made for (`PlatformStatus.accountKey` = server + user).
+  It is never sent to another account. Progress synced to one account is offered to another only through
+  `requestLink({ importLocal: true })`, which shows an explicit dialog.
+- **Crash-safe state:** `obsigama-sync.json` is written with a `.bak` copy first; a broken file is recovered from the other.
+- **Upgrading a game:** copy `packages/sdk/src` over your vendored copy (e.g. `src/obsigama/sdk/`). No API change is
+  needed. Bump your game's version as usual. HELLVAULT (0.1.0) and Mini Old Games (0.1.1) can upgrade when convenient.
 
 ## The two existing games
 
