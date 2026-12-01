@@ -56,3 +56,16 @@ describe("queue", () => {
     expect(backoffMs(20, mid)).toBe(30 * 60_000);
   });
 });
+
+describe("takeBatch drops n when it does not matter", () => {
+  it("a rolled-up delta within one run's cap goes out without n (any server applies it exactly)", () => {
+    const q = [{ idem: "d", at: 1, type: "stat" as const, payload: { id: "kills", value: 80, n: 40 }, acct: "a" }];
+    const w = takeBatch(q, 200, { acct: "a", batched: false, cap: () => 100 });
+    expect(w).toEqual([{ idem: "d", at: 1, type: "stat", payload: { id: "kills", value: 80 } }]);
+  });
+  it("keeps n when the value needs it (batched hub)", () => {
+    const q = [{ idem: "d", at: 1, type: "stat" as const, payload: { id: "kills", value: 300, n: 4 }, acct: "a" }];
+    const w = takeBatch(q, 200, { acct: "a", batched: true, cap: () => 100 });
+    expect(w[0].payload).toEqual({ id: "kills", value: 300, n: 4 });
+  });
+});

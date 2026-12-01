@@ -276,9 +276,16 @@ export function takeBatch(
     if (opts.acct !== undefined && (e.acct ?? null) !== opts.acct) continue;
     const c = cap(e);
     if (e.mode !== "split" && (e.mode === "whole" || !needsSplit(e, c) || opts.batched)) {
-      e.mode = needsSplit(e, c) ? "whole" : e.mode;
+      const multi = needsSplit(e, c);
+      e.mode = multi ? "whole" : e.mode;
       e.sent = true;
-      out.push(toWire(e));
+      const w = toWire(e);
+      // `n` only matters when the value is above one run's cap; without it every server (and hub) can apply the event
+      const p = w.type === "stat" ? (w.payload as { id: string; value: unknown; n?: number }) : null;
+      if (!multi && e.mode !== "whole" && p && p.n !== undefined) {
+        const { n: _n, ...payload } = p;
+        out.push({ ...w, payload } as WireEvent);
+      } else out.push(w);
       continue;
     }
     if (e.mode !== "split") { e.mode = "split"; e.total = splitCount(e, c); e.part = 0; }
