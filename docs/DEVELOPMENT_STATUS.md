@@ -30,6 +30,10 @@ Production database **not touched**.
 - `npm run check` (build + lint + unit tests): passed. 18 test files, 104 tests (baseline: 10 files, 55 tests).
 - `scripts/test-sql.sh`: passed. Fresh install 1→7 + `smoke.sql` (73) + `stage1.sql` (37); upgrade path 1→6 with
   smoke data, then 7, then `stage1.sql` (37); rollback test (2).
+- Game compatibility (copies of HELLVAULT and Mini Old Games in a scratch folder, SDK 0.2.0 dropped in, nothing
+  pushed): both build; HELLVAULT 15/15 and Mini Old Games 84 unit + 6 integration suites pass after two test-only
+  edits described in `INTEGRATION.md` (file list includes `.bak`; snapshot totals exclude pending deltas). Without the
+  edits: HELLVAULT 14/15, Mini Old Games integration suite 15 fails on exactly those assertions.
 - Not run: anything against real Supabase (by rule), Obsidian itself (no desktop here; manual checklist in
   `docs/TESTING.md`), iOS/Android.
 

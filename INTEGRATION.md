@@ -170,8 +170,15 @@ SDK 0.2.0 work with hub 1.1.0.
   It is never sent to another account. Progress synced to one account is offered to another only through
   `requestLink({ importLocal: true })`, which shows an explicit dialog.
 - **Crash-safe state:** `obsigama-sync.json` is written with a `.bak` copy first; a broken file is recovered from the other.
-- **Upgrading a game:** copy `packages/sdk/src` over your vendored copy (e.g. `src/obsigama/sdk/`). No API change is
-  needed. Bump your game's version as usual. HELLVAULT (0.1.0) and Mini Old Games (0.1.1) can upgrade when convenient.
+- **Upgrading a game:** copy `packages/sdk/src` over your vendored copy (e.g. `src/obsigama/sdk/`). No code change is
+  needed in the game. Bump your game's version as usual. HELLVAULT (0.1.0) and Mini Old Games (0.1.1) can upgrade
+  when convenient. Checked on 1 Dec 2026 by dropping SDK 0.2.0 into copies of both repos: both build; their own tests
+  pass after two test-only edits:
+  - tests that assert the SDK writes only `obsigama-sync.json` must also allow `obsigama-sync.json.bak`;
+  - tests that read a snapshot's `sum` totals right after offline runs must add the deltas sent in the same request
+    (the snapshot now carries `local total − pending deltas`; the server total is the same).
+  The SDK uses `window.setTimeout` (since 0.1.1); tests in plain Node should inject `setTimer`/`clearTimer`
+  or define `window`, otherwise retries are only logged.
 
 ## The two existing games
 
