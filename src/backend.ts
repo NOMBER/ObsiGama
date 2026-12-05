@@ -3,7 +3,9 @@ import { createClient, type Session, type SupabaseClient } from "@supabase/supab
 import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
-import { isSecretKey, serverOf } from "./server";
+import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, syncPaused, type ResolvedServer } from "./server";
+import { SessionEpoch } from "./session-epoch";
+import { freshCaps, isMissingFunction, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
 import type { SSettings } from "./settings";
 import { AVATAR_WEBP, toWebp } from "./image/webp";
@@ -14,6 +16,14 @@ export interface BackendStatus {
   signedIn: boolean;
   userId: string | null;
   username: string | null;
+  /** server + user (see PlatformStatus.accountKey); null when signed out */
+  accountKey: string | null;
+  /** true when the player's own server is used */
+  customServer: boolean;
+  /** why the custom server fields were ignored (the built-in server is used meanwhile) */
+  serverProblem: string | null;
+  /** serverProblem is set and the player has not confirmed syncing game progress to the built-in server */
+  syncPaused: boolean;
 }
 
 export interface CatalogGame {
@@ -58,6 +68,8 @@ export interface GameReviews {
   mine: { recommend: boolean; body: string | null; created_at: string; updated_at: string } | null;
   reviews: ReviewRow[];
 }
+
+export interface ReviewCursor { before: string; before_user: string }
 
 export interface FriendRow {
   user_id: string;
@@ -109,11 +121,17 @@ export interface Profile {
   activity?: { kind: string; game_id: string | null; ref: string | null; payload: Record<string, unknown>; created_at: string; friend: string | null }[];
 }
 
-const SESSION_KEY = "obsigama-auth";
+const LEGACY_SESSION_KEY = "obsigama-auth";
 
 export class Backend {
   private client: SupabaseClient | null = null;
   private clientKey = "";
+  private server: ResolvedServer | null = null;
+  /** bumped by every reconfigure/teardown; an older reconfigure that finishes late must not install its client */
+  private generation = 0;
+  private caps: ServerCaps = freshCaps();
+  /** changes with the client (server) and with the signed-in user; reads are checked against it after every await */
+  readonly epoch = new SessionEpoch();
   private session: Session | null = null;
   private username: string | null = null;
   private listeners = new Set<() => void>();
@@ -121,84 +139,148 @@ export class Backend {
 
   constructor(private plugin: Plugin, private settings: () => SSettings, private data: PluginDataFile) {}
 
-  /** (Re)creates or drops the client according to the settings. */
+  /** (Re)creates or drops the client according to the settings. Safe to call concurrently: the newest call wins. */
   async reconfigure(): Promise<void> {
     const s = this.settings();
     const srv = serverOf(s);
     const key = `${s.online}|${srv.url}|${srv.key}`;
     if (key === this.clientKey && (this.client || !s.online)) return;
     this.teardown();
+    const gen = this.generation;
     this.clientKey = key;
+    this.server = srv;
+    if (srv.problem) console.warn(`[${PLATFORM_NAME}] ${srv.problem}`);
     if (s.online && this.configured()) {
-      await this.migrateLegacySession();
+      const storageKey = sessionKeyFor(srv.url);
+      await this.migrateSessions();
+      if (gen !== this.generation) return;
       const storage = {
         getItem: (k: string) => this.data.getAuth(k),
         setItem: (k: string, v: string) => this.data.setAuth(k, v),
         removeItem: (k: string) => this.data.removeAuth(k),
       };
-      this.client = createClient(srv.url, srv.key, {
-        auth: { storage, storageKey: SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+      const client = createClient(srv.url, srv.key, {
+        auth: { storage, storageKey, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
         global: { fetch: makeFetch(() => this.settings().online) },
       });
-      const { data } = this.client.auth.onAuthStateChange((_ev, session) => {
+      this.client = client;
+      const { data } = client.auth.onAuthStateChange((_ev, session) => {
+        if (gen !== this.generation) return;
         const changed = session?.user.id !== this.session?.user.id;
         this.session = session;
-        if (changed) { this.username = null; if (session) void this.loadUsername(); }
+        if (changed) {
+          this.epoch.bump();
+          this.username = null;
+          if (session) { void this.loadUsername(); void this.probeServer(); }
+        }
         this.emit();
       });
       this.unsubAuth = () => data.subscription.unsubscribe();
       try {
-        const { data: sd } = await this.client.auth.getSession();
+        const { data: sd } = await client.auth.getSession();
+        if (gen !== this.generation) return;
+        if (sd.session?.user.id !== this.session?.user.id) this.epoch.bump();
         this.session = sd.session;
-        if (this.session) await this.loadUsername();
+        if (this.session) { await this.loadUsername(); void this.probeServer(); }
       } catch (e) {
-        console.warn("[GAMA Hub] session restore failed", e);
+        console.warn(`[${PLATFORM_NAME}] session restore failed`, e);
       }
     }
-    this.emit();
+    if (gen === this.generation) this.emit();
   }
 
   teardown(): void {
+    this.generation++;
+    this.epoch.bump();
     this.unsubAuth?.();
     this.unsubAuth = null;
     if (this.client) {
-      try { void this.client.auth.stopAutoRefresh().catch(() => undefined); } catch { /* ignore */ }
+      const c = this.client;
+      try { void c.auth.stopAutoRefresh().catch(() => undefined); } catch { /* ignore */ }
     }
     this.client = null;
     this.clientKey = "";
     this.session = null;
     this.username = null;
+    this.caps = freshCaps();
   }
 
-  /** Move a session written by 1.0.2 (app.loadLocalStorage) into plugin data, once. */
-  private async migrateLegacySession(): Promise<void> {
+  /**
+   * Sessions are kept per server (1.2.0). Moves older sessions where they belong, once:
+   * - 1.0.2 kept the session in app localStorage;
+   * - 1.1 kept every server's session under "obsigama-auth". It stays there for the built-in server;
+   *   a session issued by another server is moved to that server's own key.
+   */
+  private async migrateSessions(): Promise<void> {
     try {
-      if (await this.data.getAuth(SESSION_KEY)) return;
-      const raw: unknown = this.plugin.app.loadLocalStorage(SESSION_KEY);
-      if (raw == null) return;
-      const value = typeof raw === "string" ? raw : JSON.stringify(raw);
-      if (!value || value === "null") return;
-      await this.data.setAuth(SESSION_KEY, value);
-      this.plugin.app.saveLocalStorage(SESSION_KEY, null);
+      if (!(await this.data.getAuth(LEGACY_SESSION_KEY))) {
+        const raw: unknown = this.plugin.app.loadLocalStorage(LEGACY_SESSION_KEY);
+        const value = raw == null ? "" : typeof raw === "string" ? raw : JSON.stringify(raw);
+        if (value && value !== "null") {
+          await this.data.setAuth(LEGACY_SESSION_KEY, value);
+          this.plugin.app.saveLocalStorage(LEGACY_SESSION_KEY, null);
+        }
+      }
+      const legacy = await this.data.getAuth(LEGACY_SESSION_KEY);
+      if (!legacy) return;
+      const issuer = issuerUrl(legacy);
+      if (!issuer) return;
+      const target = sessionKeyFor(issuer);
+      if (target === LEGACY_SESSION_KEY) return; // a session of the built-in server: already in place
+      if (!(await this.data.getAuth(target))) await this.data.setAuth(target, legacy);
+      await this.data.removeAuth(LEGACY_SESSION_KEY);
     } catch (e) {
-      console.warn("[ObsiGama] could not migrate the saved session", e);
+      console.warn(`[${PLATFORM_NAME}] could not migrate the saved session`, e);
     }
   }
 
+  /** Learns what the server supports (cheap, one anonymous RPC). An old server just lacks it. */
+  private async probeServer(): Promise<void> {
+    const client = this.client, gen = this.generation;
+    if (!client || this.caps.v2 !== null) return;
+    try {
+      const res: { data: unknown; error: unknown } = await client.rpc("server_info");
+      const { data, error } = res;
+      if (gen !== this.generation || error) return;
+      const schema = Number((data as { schema?: unknown } | null)?.schema ?? 0);
+      if (schema >= 7 && this.caps.v2 === null) { this.caps.v2 = true; this.emit(); }
+    } catch { /* offline or old server: decided on the first sync */ }
+  }
+
+  /** ingest_batch_v2 is known to work on this server (PlatformAPI then offers batched events to games). */
+  supportsBatchedEvents(): boolean {
+    return this.caps.v2 === true;
+  }
+
+  /** The server in use and why custom fields were ignored, for settings and the hub. */
+  serverInfo(): ResolvedServer {
+    return this.server ?? serverOf(this.settings());
+  }
+
+  /** Always true with the built-in server; the check stays as a last line of defence against a secret key. */
   configured(): boolean {
     const { url, key } = serverOf(this.settings());
-    return /^https:\/\/.+/.test(url) && key.length > 20 && !isSecretKey(key);
+    return /^https?:\/\/.+/.test(url) && key.length > 20 && !isSecretKey(key);
   }
 
   status(): BackendStatus {
+    const srv = this.serverInfo();
+    const userId = this.client ? this.session?.user.id ?? null : null;
     return {
       online: this.settings().online,
       configured: this.configured(),
       signedIn: !!this.client && !!this.session,
-      userId: this.client ? this.session?.user.id ?? null : null,
+      userId,
       username: this.username,
+      accountKey: userId ? accountKey(srv.url, userId) : null,
+      customServer: srv.custom,
+      serverProblem: srv.problem,
+      syncPaused: syncPaused(this.settings()),
     };
   }
+
+  /** Settings that status() reads changed without a reconnect (e.g. the fallback confirmation). */
+  changed(): void { this.emit(); }
 
   onChange(cb: () => void): () => void {
     this.listeners.add(cb);
@@ -212,14 +294,19 @@ export class Backend {
   /** The client, or an error explaining why there is none. */
   sb(): SupabaseClient {
     if (!this.settings().online) throw new OfflineError();
-    if (!this.client) throw new Error(`Server is not configured. Check the custom server fields in ${PLATFORM_NAME} settings.`);
+    if (!this.client) {
+      const p = this.serverInfo().problem;
+      throw new Error(p ?? `${PLATFORM_NAME} is still connecting to the server. Try again in a moment.`);
+    }
     return this.client;
   }
 
   private async loadUsername(): Promise<void> {
     const uid = this.session?.user.id;
     if (!uid || !this.client) return;
+    const at = this.epoch.current;
     const { data } = await this.client.from("profiles").select("username").eq("id", uid).maybeSingle();
+    if (at !== this.epoch.current || this.session?.user.id !== uid) return; // another account by now
     this.username = (data as { username?: string } | null)?.username ?? null;
     this.emit();
   }
@@ -242,11 +329,22 @@ export class Backend {
     const { error } = await this.sb().auth.verifyOtp({ email, token: code.trim(), type: "email" });
     if (error) throw error;
   }
+  /** Called with the account key right before an explicit sign-out (the hub drops that account's offline cache). */
+  beforeSignOut: ((accountKey: string) => Promise<void>) | null = null;
+
   async signOut(): Promise<void> {
+    const key = this.status().accountKey;
+    if (key && this.beforeSignOut) { try { await this.beforeSignOut(key); } catch (e) { console.warn(e); } }
+    this.epoch.bump(); // answers still in flight belong to the account that is signing out
     if (this.client) await this.client.auth.signOut();
     this.session = null;
     this.username = null;
     this.emit();
+  }
+
+  /** A read: its answer is dropped (StaleSessionError) if the account or server changed while it was running. */
+  private rpcRead<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
+    return this.epoch.guard(this.rpc<T>(fn, args));
   }
 
   /** Typed wrapper: supabase-js without generated types returns `any` data. */
@@ -258,8 +356,8 @@ export class Backend {
 
   // ---------- reads ----------
   async catalog(): Promise<CatalogGame[]> {
-    const { data, error } = await this.sb().from("games")
-      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store").eq("status", "listed").order("sort_order").order("name");
+    const { data, error } = await this.epoch.guard(this.sb().from("games")
+      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store").eq("status", "listed").order("sort_order").order("name"));
     if (error) throw error;
     const rows = (data ?? []) as CatalogGame[];
     return rows.map((g) => ({
@@ -269,13 +367,28 @@ export class Backend {
     }));
   }
   async profile(username: string): Promise<Profile | null> {
-    return (await this.rpc<Profile | null>("get_profile", { p_username: username })) ?? null;
+    return (await this.rpcRead<Profile | null>("get_profile", { p_username: username })) ?? null;
   }
   async searchUsers(q: string): Promise<UserCard[]> {
-    return (await this.rpc<UserCard[] | null>("search_users", { p_query: q, p_limit: 20 })) ?? [];
+    return (await this.rpcRead<UserCard[] | null>("search_users", { p_query: q, p_limit: 20 })) ?? [];
   }
-  async friends(): Promise<FriendRow[]> {
-    return (await this.rpc<FriendRow[] | null>("my_friends")) ?? [];
+  /** Up to `limit` friends and requests (my_friends_page, migration 7; older servers: the whole my_friends list). */
+  async friends(limit = 200, offset = 0): Promise<FriendRow[]> {
+    try {
+      return (await this.rpcRead<FriendRow[] | null>("my_friends_page", { p_limit: limit, p_offset: offset })) ?? [];
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      const all = (await this.rpcRead<FriendRow[] | null>("my_friends")) ?? [];
+      return all.slice(offset, offset + limit);
+    }
+  }
+
+  /** Ids of the games in my library: a tiny select instead of the whole profile. */
+  async libraryIds(): Promise<string[]> {
+    const uid = this.requireUser();
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("user_library").select("game_id").eq("user_id", uid).limit(1000));
+    if (res.error) throw toError(res.error);
+    return ((res.data ?? []) as { game_id: string }[]).map((r) => r.game_id);
   }
 
   // ---------- writes ----------
@@ -295,7 +408,25 @@ export class Backend {
     const { error } = await this.sb().from("user_library").insert({ user_id: uid, game_id: gameId });
     if (error && error.code !== "23505") throw error; // already in library
   }
-  async updateProfile(p: { username?: string; display_name?: string | null; bio?: string | null; privacy?: "public" | "friends" }): Promise<void> {
+  /**
+   * The own "show my reviews to everyone" switch (migration 7). Only matters for "friends only" profiles.
+   * null: the server does not have it yet (older schema) — the switch is hidden.
+   */
+  async reviewsPublic(): Promise<boolean | null> {
+    const uid = this.requireUser();
+    const res: { data: unknown; error: { code?: string } | null } =
+      await this.epoch.guard(this.sb().from("profiles").select("reviews_public").eq("id", uid).maybeSingle());
+    if (res.error) {
+      if (res.error.code === "42703" || res.error.code === "PGRST204" || res.error.code === "42501") return null;
+      throw toError(res.error);
+    }
+    const v = (res.data as { reviews_public?: unknown } | null)?.reviews_public;
+    return typeof v === "boolean" ? v : null;
+  }
+
+  async updateProfile(p: {
+    username?: string; display_name?: string | null; bio?: string | null; privacy?: "public" | "friends"; reviews_public?: boolean;
+  }): Promise<void> {
     const uid = this.requireUser();
     const { error } = await this.sb().from("profiles").update(p).eq("id", uid);
     if (error) {
@@ -320,18 +451,48 @@ export class Backend {
     return url;
   }
 
+  /** Unread count and the newest notifications in one request (migration 7); two requests on older servers. */
+  async notificationSummary(limit = 20, before?: number): Promise<{ unread: number; items: NoticeRow[] }> {
+    try {
+      const r = await this.rpcRead<{ unread?: number; items?: NoticeRow[] } | null>("my_notifications_summary", { p_limit: limit, p_before: before ?? null });
+      return { unread: Number(r?.unread ?? 0), items: r?.items ?? [] };
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      const [items, unread] = await Promise.all([this.notifications(limit), this.unreadNotificationCount()]);
+      return { unread, items };
+    }
+  }
+
   async notifications(limit = 40): Promise<NoticeRow[]> {
-    return (await this.rpc<NoticeRow[] | null>("my_notifications", { p_limit: limit })) ?? [];
+    return (await this.rpcRead<NoticeRow[] | null>("my_notifications", { p_limit: limit })) ?? [];
   }
   async unreadNotificationCount(): Promise<number> {
-    return (await this.rpc<number | null>("unread_notification_count")) ?? 0;
+    return (await this.rpcRead<number | null>("unread_notification_count")) ?? 0;
   }
   async markNotificationsRead(ids?: number[]): Promise<number> {
     return (await this.rpc<number | null>("mark_notifications_read", { p_ids: ids ?? null })) ?? 0;
   }
 
+  /**
+   * One page of reviews (newest first). `next` is the cursor for the following page, or null at the end.
+   * Older servers (no get_game_reviews_page) return their first 50 reviews and no cursor.
+   */
+  async gameReviewsPage(gameId: string, cursor?: ReviewCursor | null, limit = 20): Promise<GameReviews & { next: ReviewCursor | null }> {
+    try {
+      const r = await this.rpcRead<(GameReviews & { next?: ReviewCursor | null }) | null>("get_game_reviews_page", {
+        p_game_id: gameId, p_limit: limit, p_before: cursor?.before ?? null, p_before_user: cursor?.before_user ?? null,
+      });
+      if (!r) return { game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null };
+      return { ...r, next: r.next ?? null };
+    } catch (e) {
+      if (!isMissingFunction(e)) throw e;
+      if (cursor) return { game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null };
+      return { ...(await this.gameReviews(gameId)), next: null };
+    }
+  }
+
   async gameReviews(gameId: string): Promise<GameReviews> {
-    return (await this.rpc<GameReviews | null>("get_game_reviews", { p_game_id: gameId, p_limit: 50 })) ?? {
+    return (await this.rpcRead<GameReviews | null>("get_game_reviews", { p_game_id: gameId, p_limit: 50 })) ?? {
       game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [],
     };
   }
@@ -343,8 +504,11 @@ export class Backend {
   }
 
   /** Sync RPC used by game plugins through the PlatformAPI. */
-  async ingest(gameId: string, manifestVersion: number, events: unknown[]): Promise<Record<string, unknown>> {
-    return (await this.rpc<Record<string, unknown> | null>("ingest_batch", { p_game_id: gameId, p_manifest_version: manifestVersion, p_events: events })) ?? {};
+  async ingest(gameId: string, manifestVersion: number, events: unknown[], client: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const before = this.caps.v2;
+    const data = await routeIngest((fn, args) => this.rpc(fn, args), this.caps, Date.now(), gameId, manifestVersion, events, client);
+    if (before !== this.caps.v2) this.emit();
+    return data;
   }
 
   private requireUser(): string {

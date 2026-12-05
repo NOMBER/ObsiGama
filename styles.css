@@ -14,6 +14,7 @@
 .s-title { font-weight: 600; }
 .s-muted { color: var(--text-muted); font-size: var(--font-ui-small); }
 .s-error { color: var(--text-error); margin: 8px 0; }
+.s-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-m); border: 1px solid var(--text-warning); color: var(--text-normal); background: var(--background-secondary); }
 .s-empty { color: var(--text-muted); padding: 24px 8px; text-align: center; }
 .s-desc { margin: 6px 0; font-size: var(--font-ui-small); }
 .s-tag { font-size: var(--font-ui-smaller); padding: 1px 6px; border-radius: 10px; background: var(--background-modifier-hover); }

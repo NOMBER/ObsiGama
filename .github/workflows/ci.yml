@@ -1,0 +1,86 @@
+# Checks every pull request and pushes to main / the Stage I branch: build, lint, unit tests, SQL tests and the
+# migration rehearsal on a throwaway Postgres container.
+# No secrets, no releases, no tags, no access to any Supabase project: read-only repository token only.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - stage-1-reliability-security
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build, lint, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build (typecheck + bundle)
+        run: npm run build
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests (hub + SDK)
+        run: npm test
+
+  sql:
+    name: SQL tests + migration rehearsal (local Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # throwaway container that exists only for this job; not a secret
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Postgres 17 client (pg_dump must match the server)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: SQL tests (fresh install, upgrade path, rollback)
+        run: bash scripts/test-sql.sh
+
+      - name: Migration 7 rehearsal (preflight, backup, apply, verify, rollback, restore)
+        run: bash scripts/rehearse-migration.sh
