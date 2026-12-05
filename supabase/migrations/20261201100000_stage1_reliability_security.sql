@@ -16,6 +16,9 @@
 -- 5. profiles.avatar_url: must be the user's own avatars/<id>/avatar.webp (optionally on a configured host)
 -- 6. games.launch_command must belong to games.plugin_id; games.icon_url must be a storage URL
 -- 7. Grants: new functions are callable only by the roles that need them
+-- 8. Review privacy: reviews of a "friends only" profile are visible only to the author and accepted friends,
+--    unless the author turns on profiles.reviews_public. Enforced in RLS and in both review RPCs; counters count
+--    only the reviews the caller may see. Existing users start with reviews_public = false (the safe default).
 
 begin;
 
@@ -274,8 +277,9 @@ begin
   if p_game_id is null or p_game_id = '' then
     return jsonb_build_object('game_id', p_game_id, 'up', 0, 'down', 0, 'total', 0, 'mine', null, 'reviews', '[]'::jsonb, 'next', null);
   end if;
-  select count(*) filter (where rating = 5)::integer, count(*) filter (where rating = 1)::integer
-    into v_up, v_down from public.reviews where game_id = p_game_id;
+  -- only reviews the caller may see (section 8): counters do not leak hidden reviews either
+  select count(*) filter (where r.rating = 5)::integer, count(*) filter (where r.rating = 1)::integer
+    into v_up, v_down from public.reviews r where r.game_id = p_game_id and public.can_view_reviews(r.user_id);
   if v_me is not null then
     select jsonb_build_object('recommend', r.rating = 5, 'body', r.body, 'created_at', r.created_at, 'updated_at', r.updated_at)
       into v_mine from public.reviews r where r.game_id = p_game_id and r.user_id = v_me;
@@ -285,7 +289,7 @@ begin
     from (
       select r.user_id, p.username, p.display_name, p.avatar_url, (r.rating = 5) as recommend, r.body, r.created_at, r.updated_at
         from public.reviews r join public.profiles p on p.id = r.user_id
-       where r.game_id = p_game_id
+       where r.game_id = p_game_id and public.can_view_reviews(r.user_id)
          and (p_before is null or (r.updated_at, r.user_id) < (p_before, coalesce(p_before_user, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)))
        order by r.updated_at desc, r.user_id desc
        limit v_limit
@@ -366,6 +370,68 @@ end $$;
 -- Existing rows are checked here; if one does not match, the whole migration rolls back and nothing changes.
 alter table public.games validate constraint games_launch_command_check;
 alter table public.games validate constraint games_icon_url_check;
+
+-- ---------------------------------------------------------------------
+-- 8. Review privacy (enforced server-side: RLS + RPCs)
+-- ---------------------------------------------------------------------
+-- Opt-in for "friends only" profiles that still want their reviews public. Public profiles are unaffected.
+alter table public.profiles add column if not exists reviews_public boolean not null default false;
+grant update (reviews_public) on public.profiles to authenticated;
+grant select (reviews_public) on public.profiles to anon, authenticated;
+
+-- May the caller see reviews written by p_author? (public profile, own review, accepted friend, or opted in)
+create or replace function public.can_view_reviews(p_author uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce(p_author = (select auth.uid()), false)
+      or exists (select 1 from public.profiles p where p.id = p_author and (p.privacy = 'public' or p.reviews_public))
+      or exists (select 1 from public.friendships f
+                 where f.status = 'accepted'
+                   and f.user_a = least(p_author, (select auth.uid())) and f.user_b = greatest(p_author, (select auth.uid())));
+$$;
+
+-- Direct table reads (PostgREST) follow the same rule as the RPCs.
+drop policy if exists "reviews readable" on public.reviews;
+drop policy if exists "reviews visible" on public.reviews;
+create policy "reviews visible" on public.reviews for select using (public.can_view_reviews(user_id));
+
+-- get_game_reviews() (used by ObsiGama <= 1.1): same signature and shape, now privacy-aware.
+create or replace function public.get_game_reviews(p_game_id text, p_limit integer default 50)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_limit integer := least(greatest(coalesce(p_limit, 50), 1), 100);
+  v_me uuid := (select auth.uid());
+  v_up integer;
+  v_down integer;
+  v_mine jsonb;
+  v_list jsonb;
+begin
+  if p_game_id is null or p_game_id = '' then
+    return jsonb_build_object('game_id', p_game_id, 'up', 0, 'down', 0, 'total', 0, 'mine', null, 'reviews', '[]'::jsonb);
+  end if;
+  select count(*) filter (where r.rating = 5)::integer, count(*) filter (where r.rating = 1)::integer
+    into v_up, v_down
+    from public.reviews r where r.game_id = p_game_id and public.can_view_reviews(r.user_id);
+  if v_me is not null then
+    select jsonb_build_object('recommend', r.rating = 5, 'body', r.body, 'created_at', r.created_at, 'updated_at', r.updated_at)
+      into v_mine from public.reviews r where r.game_id = p_game_id and r.user_id = v_me;
+  end if;
+  select coalesce(jsonb_agg(row_to_json(x)::jsonb), '[]'::jsonb)
+    into v_list
+    from (
+      select r.user_id, p.username, p.display_name, p.avatar_url, (r.rating = 5) as recommend, r.body, r.created_at, r.updated_at
+        from public.reviews r join public.profiles p on p.id = r.user_id
+       where r.game_id = p_game_id and public.can_view_reviews(r.user_id)
+       order by r.updated_at desc
+       limit v_limit
+    ) x;
+  return jsonb_build_object('game_id', p_game_id, 'up', coalesce(v_up, 0), 'down', coalesce(v_down, 0),
+    'total', coalesce(v_up, 0) + coalesce(v_down, 0), 'mine', v_mine, 'reviews', v_list);
+end $$;
+
+revoke all on function public.can_view_reviews(uuid) from public;
+grant execute on function public.can_view_reviews(uuid) to anon, authenticated;
+revoke all on function public.get_game_reviews(text, integer) from public;
+grant execute on function public.get_game_reviews(text, integer) to anon, authenticated;
 
 -- ---------------------------------------------------------------------
 -- 7. Grants (Supabase grants EXECUTE on new functions to anon/authenticated by default: revoke explicitly)

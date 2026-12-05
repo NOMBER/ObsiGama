@@ -137,6 +137,66 @@ do $$ begin
 exception when insufficient_privilege then raise notice 'ok - anon cannot call upsert_review'; end $$;
 reset role;
 
+-- review privacy: a "friends only" author's reviews are hidden from strangers and anon (RPCs, counters and RLS)
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('00000000-0000-0000-0000-000000000201', 'f1@x', '{"username": "privrev"}'),
+  ('00000000-0000-0000-0000-000000000202', 'f2@x', '{"username": "openrev"}'),
+  ('00000000-0000-0000-0000-000000000203', 'f3@x', '{"username": "friendof1"}');
+select pg_temp.ok((select bool_and(not reviews_public) from profiles), 'existing and new users start with reviews_public = false');
+update profiles set privacy = 'friends' where id in ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000202');
+update profiles set reviews_public = true where id = '00000000-0000-0000-0000-000000000202';
+insert into user_library (user_id, game_id) values ('00000000-0000-0000-0000-000000000201', 'mini-old-games'), ('00000000-0000-0000-0000-000000000202', 'mini-old-games');
+insert into reviews (user_id, game_id, rating, body) values
+  ('00000000-0000-0000-0000-000000000201', 'mini-old-games', 1, 'private opinion'),
+  ('00000000-0000-0000-0000-000000000202', 'mini-old-games', 5, 'public opinion');
+insert into friendships (user_a, user_b, status, requested_by, accepted_at)
+  values ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000203', 'accepted', '00000000-0000-0000-0000-000000000201', now());
+
+create or replace function pg_temp.sees(p jsonb, who text) returns boolean language sql as
+  $$ select exists (select 1 from jsonb_array_elements(p -> 'reviews') x where x ->> 'user_id' = who) $$;
+
+set role anon;
+select set_config('request.jwt.claim.sub', '', false);
+select get_game_reviews_page('mini-old-games', 50) as pa \gset
+select get_game_reviews('mini-old-games', 100) as la \gset
+select pg_temp.ok(not pg_temp.sees(:'pa'::jsonb, '00000000-0000-0000-0000-000000000201'), 'anon: friends-only review hidden (page RPC)');
+select pg_temp.ok(not pg_temp.sees(:'la'::jsonb, '00000000-0000-0000-0000-000000000201'), 'anon: friends-only review hidden (get_game_reviews, 1.1 path)');
+select pg_temp.ok(pg_temp.sees(:'pa'::jsonb, '00000000-0000-0000-0000-000000000202'), 'anon: friends-only author who opted in is visible');
+select pg_temp.ok((select count(*) from reviews where user_id = '00000000-0000-0000-0000-000000000201') = 0, 'anon: RLS hides the row from direct reads');
+select pg_temp.ok((select count(*) from reviews where user_id = '00000000-0000-0000-0000-000000000202') = 1, 'anon: RLS shows the opted-in row');
+select pg_temp.ok((:'pa'::jsonb ->> 'total')::int = jsonb_array_length(:'pa'::jsonb -> 'reviews')
+  and (:'la'::jsonb ->> 'total')::int = (:'pa'::jsonb ->> 'total')::int, 'anon: counters count only visible reviews');
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000c', false);
+select get_game_reviews_page('mini-old-games', 50) as ps \gset
+select pg_temp.ok(not pg_temp.sees(:'ps'::jsonb, '00000000-0000-0000-0000-000000000201'), 'stranger: friends-only review hidden');
+select pg_temp.ok((select count(*) from reviews where user_id = '00000000-0000-0000-0000-000000000201') = 0, 'stranger: RLS hides the row');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000203', false);
+select get_game_reviews_page('mini-old-games', 50) as pf \gset
+select pg_temp.ok(pg_temp.sees(:'pf'::jsonb, '00000000-0000-0000-0000-000000000201'), 'accepted friend sees the review');
+select pg_temp.ok((:'pf'::jsonb ->> 'total')::int = (:'ps'::jsonb ->> 'total')::int + 1, 'friend counter includes it, stranger counter does not');
+select pg_temp.ok((select count(*) from reviews where user_id = '00000000-0000-0000-0000-000000000201') = 1, 'friend: RLS shows the row');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000201', false);
+select get_game_reviews_page('mini-old-games', 50) as po \gset
+select pg_temp.ok(pg_temp.sees(:'po'::jsonb, '00000000-0000-0000-0000-000000000201') and (:'po'::jsonb -> 'mine' ->> 'body') = 'private opinion', 'author sees own review');
+-- the author opts in explicitly (column grant), then strangers see it
+update profiles set reviews_public = true where id = auth.uid();
+do $$ begin
+  update profiles set reviews_public = false where id = '00000000-0000-0000-0000-000000000202';
+  if found then raise exception 'FAIL: changed another user''s reviews_public'; end if;
+  raise notice 'ok - cannot change another user''s reviews_public';
+end $$;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000c', false);
+select pg_temp.ok(pg_temp.sees(get_game_reviews_page('mini-old-games', 50), '00000000-0000-0000-0000-000000000201'), 'after opting in, strangers see the review');
+reset role;
+update profiles set privacy = 'public', reviews_public = false where id = '00000000-0000-0000-0000-000000000201';
+set role anon;
+select set_config('request.jwt.claim.sub', '', false);
+select pg_temp.ok(pg_temp.sees(get_game_reviews_page('mini-old-games', 50), '00000000-0000-0000-0000-000000000201'), 'public profiles: reviews public as before');
+reset role;
+
 set role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
 do $$ begin

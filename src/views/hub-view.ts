@@ -835,6 +835,21 @@ export class HubView extends ItemView {
     const privacy = box.createEl("select", { cls: "dropdown" });
     for (const [v, t] of [["public", "Everyone"], ["friends", "Friends only"]]) privacy.createEl("option", { value: v, text: t });
     privacy.value = p.privacy;
+    // Reviews of a "friends only" profile are hidden from everyone else unless this is turned on (enforced by the server).
+    const revRow = box.createEl("label", { cls: "s-row s-muted" });
+    const revPublic = revRow.createEl("input", { type: "checkbox" });
+    revRow.createSpan({ text: " Show my game reviews to everyone (otherwise only friends see them)" });
+    let revKnown: boolean | null = null;
+    const showRev = () => revRow.toggle(revKnown !== null && privacy.value === "friends");
+    showRev();
+    privacy.onchange = showRev;
+    const seqAtOpen = this.renderSeq;
+    void this.plugin.backend.reviewsPublic().then((v) => {
+      if (seqAtOpen !== this.renderSeq) return;
+      revKnown = v;
+      revPublic.checked = v === true;
+      showRev();
+    }).catch(() => undefined);
     const msg = box.createDiv({ cls: "s-muted" });
     const saveRow = box.createDiv({ cls: "s-row" });
     const saveBtn = saveRow.createEl("button", { text: "Save", cls: "mod-cta" });
@@ -847,7 +862,10 @@ export class HubView extends ItemView {
           display_name: dn.value.trim() || null,
           bio: bio.value.trim().slice(0, 300) || null,
           privacy: privacy.value === "friends" ? "friends" : "public",
+          ...(revKnown === null ? {} : { reviews_public: revPublic.checked }),
         });
+        if (revKnown !== null) revKnown = revPublic.checked;
+        this.reviewPages = null; // the review lists may change for other viewers; reload ours too
         this.invalidate("profile:");
         saveRow.querySelector(".s-saved")?.remove();
         const saved = saveRow.createSpan({ cls: "s-saved", text: "Saved" });

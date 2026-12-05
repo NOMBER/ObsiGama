@@ -402,7 +402,25 @@ export class Backend {
     const { error } = await this.sb().from("user_library").insert({ user_id: uid, game_id: gameId });
     if (error && error.code !== "23505") throw error; // already in library
   }
-  async updateProfile(p: { username?: string; display_name?: string | null; bio?: string | null; privacy?: "public" | "friends" }): Promise<void> {
+  /**
+   * The own "show my reviews to everyone" switch (migration 7). Only matters for "friends only" profiles.
+   * null: the server does not have it yet (older schema) — the switch is hidden.
+   */
+  async reviewsPublic(): Promise<boolean | null> {
+    const uid = this.requireUser();
+    const res: { data: unknown; error: { code?: string } | null } =
+      await this.epoch.guard(this.sb().from("profiles").select("reviews_public").eq("id", uid).maybeSingle());
+    if (res.error) {
+      if (res.error.code === "42703" || res.error.code === "PGRST204" || res.error.code === "42501") return null;
+      throw toError(res.error);
+    }
+    const v = (res.data as { reviews_public?: unknown } | null)?.reviews_public;
+    return typeof v === "boolean" ? v : null;
+  }
+
+  async updateProfile(p: {
+    username?: string; display_name?: string | null; bio?: string | null; privacy?: "public" | "friends"; reviews_public?: boolean;
+  }): Promise<void> {
     const uid = this.requireUser();
     const { error } = await this.sb().from("profiles").update(p).eq("id", uid);
     if (error) {
