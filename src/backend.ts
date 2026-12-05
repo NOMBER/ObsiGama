@@ -4,6 +4,7 @@ import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
 import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, type ResolvedServer } from "./server";
+import { SessionEpoch } from "./session-epoch";
 import { freshCaps, isMissingFunction, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
 import type { SSettings } from "./settings";
@@ -127,6 +128,8 @@ export class Backend {
   /** bumped by every reconfigure/teardown; an older reconfigure that finishes late must not install its client */
   private generation = 0;
   private caps: ServerCaps = freshCaps();
+  /** changes with the client (server) and with the signed-in user; reads are checked against it after every await */
+  readonly epoch = new SessionEpoch();
   private session: Session | null = null;
   private username: string | null = null;
   private listeners = new Set<() => void>();
@@ -163,13 +166,18 @@ export class Backend {
         if (gen !== this.generation) return;
         const changed = session?.user.id !== this.session?.user.id;
         this.session = session;
-        if (changed) { this.username = null; if (session) { void this.loadUsername(); void this.probeServer(); } }
+        if (changed) {
+          this.epoch.bump();
+          this.username = null;
+          if (session) { void this.loadUsername(); void this.probeServer(); }
+        }
         this.emit();
       });
       this.unsubAuth = () => data.subscription.unsubscribe();
       try {
         const { data: sd } = await client.auth.getSession();
         if (gen !== this.generation) return;
+        if (sd.session?.user.id !== this.session?.user.id) this.epoch.bump();
         this.session = sd.session;
         if (this.session) { await this.loadUsername(); void this.probeServer(); }
       } catch (e) {
@@ -181,6 +189,7 @@ export class Backend {
 
   teardown(): void {
     this.generation++;
+    this.epoch.bump();
     this.unsubAuth?.();
     this.unsubAuth = null;
     if (this.client) {
@@ -289,7 +298,9 @@ export class Backend {
   private async loadUsername(): Promise<void> {
     const uid = this.session?.user.id;
     if (!uid || !this.client) return;
+    const at = this.epoch.current;
     const { data } = await this.client.from("profiles").select("username").eq("id", uid).maybeSingle();
+    if (at !== this.epoch.current || this.session?.user.id !== uid) return; // another account by now
     this.username = (data as { username?: string } | null)?.username ?? null;
     this.emit();
   }
@@ -318,10 +329,16 @@ export class Backend {
   async signOut(): Promise<void> {
     const key = this.status().accountKey;
     if (key && this.beforeSignOut) { try { await this.beforeSignOut(key); } catch (e) { console.warn(e); } }
+    this.epoch.bump(); // answers still in flight belong to the account that is signing out
     if (this.client) await this.client.auth.signOut();
     this.session = null;
     this.username = null;
     this.emit();
+  }
+
+  /** A read: its answer is dropped (StaleSessionError) if the account or server changed while it was running. */
+  private rpcRead<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
+    return this.epoch.guard(this.rpc<T>(fn, args));
   }
 
   /** Typed wrapper: supabase-js without generated types returns `any` data. */
@@ -333,8 +350,8 @@ export class Backend {
 
   // ---------- reads ----------
   async catalog(): Promise<CatalogGame[]> {
-    const { data, error } = await this.sb().from("games")
-      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store").eq("status", "listed").order("sort_order").order("name");
+    const { data, error } = await this.epoch.guard(this.sb().from("games")
+      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store").eq("status", "listed").order("sort_order").order("name"));
     if (error) throw error;
     const rows = (data ?? []) as CatalogGame[];
     return rows.map((g) => ({
@@ -344,18 +361,18 @@ export class Backend {
     }));
   }
   async profile(username: string): Promise<Profile | null> {
-    return (await this.rpc<Profile | null>("get_profile", { p_username: username })) ?? null;
+    return (await this.rpcRead<Profile | null>("get_profile", { p_username: username })) ?? null;
   }
   async searchUsers(q: string): Promise<UserCard[]> {
-    return (await this.rpc<UserCard[] | null>("search_users", { p_query: q, p_limit: 20 })) ?? [];
+    return (await this.rpcRead<UserCard[] | null>("search_users", { p_query: q, p_limit: 20 })) ?? [];
   }
   /** Up to `limit` friends and requests (my_friends_page, migration 7; older servers: the whole my_friends list). */
   async friends(limit = 200, offset = 0): Promise<FriendRow[]> {
     try {
-      return (await this.rpc<FriendRow[] | null>("my_friends_page", { p_limit: limit, p_offset: offset })) ?? [];
+      return (await this.rpcRead<FriendRow[] | null>("my_friends_page", { p_limit: limit, p_offset: offset })) ?? [];
     } catch (e) {
       if (!isMissingFunction(e)) throw e;
-      const all = (await this.rpc<FriendRow[] | null>("my_friends")) ?? [];
+      const all = (await this.rpcRead<FriendRow[] | null>("my_friends")) ?? [];
       return all.slice(offset, offset + limit);
     }
   }
@@ -363,7 +380,7 @@ export class Backend {
   /** Ids of the games in my library: a tiny select instead of the whole profile. */
   async libraryIds(): Promise<string[]> {
     const uid = this.requireUser();
-    const res: { data: unknown; error: unknown } = await this.sb().from("user_library").select("game_id").eq("user_id", uid).limit(1000);
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("user_library").select("game_id").eq("user_id", uid).limit(1000));
     if (res.error) throw toError(res.error);
     return ((res.data ?? []) as { game_id: string }[]).map((r) => r.game_id);
   }
@@ -413,7 +430,7 @@ export class Backend {
   /** Unread count and the newest notifications in one request (migration 7); two requests on older servers. */
   async notificationSummary(limit = 20, before?: number): Promise<{ unread: number; items: NoticeRow[] }> {
     try {
-      const r = await this.rpc<{ unread?: number; items?: NoticeRow[] } | null>("my_notifications_summary", { p_limit: limit, p_before: before ?? null });
+      const r = await this.rpcRead<{ unread?: number; items?: NoticeRow[] } | null>("my_notifications_summary", { p_limit: limit, p_before: before ?? null });
       return { unread: Number(r?.unread ?? 0), items: r?.items ?? [] };
     } catch (e) {
       if (!isMissingFunction(e)) throw e;
@@ -423,10 +440,10 @@ export class Backend {
   }
 
   async notifications(limit = 40): Promise<NoticeRow[]> {
-    return (await this.rpc<NoticeRow[] | null>("my_notifications", { p_limit: limit })) ?? [];
+    return (await this.rpcRead<NoticeRow[] | null>("my_notifications", { p_limit: limit })) ?? [];
   }
   async unreadNotificationCount(): Promise<number> {
-    return (await this.rpc<number | null>("unread_notification_count")) ?? 0;
+    return (await this.rpcRead<number | null>("unread_notification_count")) ?? 0;
   }
   async markNotificationsRead(ids?: number[]): Promise<number> {
     return (await this.rpc<number | null>("mark_notifications_read", { p_ids: ids ?? null })) ?? 0;
@@ -438,7 +455,7 @@ export class Backend {
    */
   async gameReviewsPage(gameId: string, cursor?: ReviewCursor | null, limit = 20): Promise<GameReviews & { next: ReviewCursor | null }> {
     try {
-      const r = await this.rpc<(GameReviews & { next?: ReviewCursor | null }) | null>("get_game_reviews_page", {
+      const r = await this.rpcRead<(GameReviews & { next?: ReviewCursor | null }) | null>("get_game_reviews_page", {
         p_game_id: gameId, p_limit: limit, p_before: cursor?.before ?? null, p_before_user: cursor?.before_user ?? null,
       });
       if (!r) return { game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null };
@@ -451,7 +468,7 @@ export class Backend {
   }
 
   async gameReviews(gameId: string): Promise<GameReviews> {
-    return (await this.rpc<GameReviews | null>("get_game_reviews", { p_game_id: gameId, p_limit: 50 })) ?? {
+    return (await this.rpcRead<GameReviews | null>("get_game_reviews", { p_game_id: gameId, p_limit: 50 })) ?? {
       game_id: gameId, up: 0, down: 0, total: 0, mine: null, reviews: [],
     };
   }

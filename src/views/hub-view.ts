@@ -9,6 +9,7 @@ import type { CatalogGame, FriendRow, GameReviews, NoticeRow, Profile, ReviewCur
 import { noticeText } from "../notice-text";
 import { trustedImageUrl } from "../image-trust";
 import { RequestCache } from "../request-cache";
+import { isStale } from "../session-epoch";
 import { buildOfflineLibrary, offlineCatalog, updatedLabel, type LocalProgress } from "../offline";
 import {
   enablePlugin, executeCommand, installUrl, listPluginCommandIds, openUrl,
@@ -65,7 +66,11 @@ export class HubView extends ItemView {
       if (key === this.lastAuthKey) return;
       this.lastAuthKey = key;
       this.scopeCache();
+      // nothing of the previous account stays on screen
       this.noticesAt = 0;
+      this.notices = [];
+      this.unread = 0;
+      this.bellOpen = false;
       if (s.signedIn && this.tab === "auth") this.tab = "catalog";
       void this.render();
     });
@@ -162,7 +167,7 @@ export class HubView extends ItemView {
       else if (this.tab === "game") await this.renderGame(body, seq);
       else await this.renderProfile(body, seq);
     } catch (e) {
-      if (seq !== this.renderSeq) return;
+      if (seq !== this.renderSeq || isStale(e)) return; // a newer render for the new account is on its way
       body.createDiv({ cls: "s-error", text: `Could not load: ${(e as Error)?.message ?? e}` });
       body.createEl("button", { text: "Retry" }).onclick = () => { this.invalidate(); void this.render(); };
       // no connection: still show the games that work on this device
@@ -262,8 +267,10 @@ export class HubView extends ItemView {
       return;
     }
     this.noticesAt = Date.now();
+    const at = this.plugin.backend.epoch.current;
     try {
       const { items, unread } = await this.plugin.backend.notificationSummary(20);
+      if (at !== this.plugin.backend.epoch.current) return; // answer for the previous account
       this.notices = items;
       this.unread = unread;
       this.redrawBell();
@@ -514,7 +521,7 @@ export class HubView extends ItemView {
           const pg = await this.plugin.backend.gameReviewsPage(g.id, next);
           if (this.reviewPages?.gameId === g.id) this.reviewPages.pages.push(pg);
           void this.render();
-        } catch (e) { more.disabled = false; new Notice((e as Error).message); }
+        } catch (e) { more.disabled = false; if (!isStale(e)) new Notice((e as Error).message); }
       };
     }
   }
