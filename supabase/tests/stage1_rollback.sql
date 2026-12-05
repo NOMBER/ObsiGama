@@ -1,16 +1,14 @@
--- The rollback from docs/DATABASE_MIGRATIONS.md works, leaves the 1.1 path (ingest_batch) intact,
+-- The rollback (supabase/procedures/stage1/04_rollback.sql) works, leaves the 1.1 path (ingest_batch) intact,
 -- and migration 7 can be applied again afterwards. Runs on the upgrade-path database after stage1.sql.
 \set ON_ERROR_STOP on
 \set QUIET on
 create or replace function pg_temp.ok(cond boolean, msg text) returns void language plpgsql as
   $$ begin if not coalesce(cond, false) then raise exception 'FAIL: %', msg; end if; raise notice 'ok - %', msg; end $$;
 
-begin;
-drop trigger if exists profiles_check_avatar on public.profiles;
-alter table public.games drop constraint if exists games_launch_command_check;
-alter table public.games drop constraint if exists games_icon_url_check;
-drop function if exists public.ingest_batch_v2(text, int, jsonb, jsonb);
-commit;
+\i supabase/procedures/stage1/04_rollback.sql
+select pg_temp.ok(to_regprocedure('public.ingest_batch_v2(text, integer, jsonb, jsonb)') is null, 'rollback removes ingest_batch_v2');
+-- review privacy stays after the rollback (rolling it back would expose friends-only reviews again)
+select pg_temp.ok(exists (select 1 from pg_policies where tablename = 'reviews' and policyname = 'reviews visible'), 'review privacy kept after rollback');
 
 set role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
