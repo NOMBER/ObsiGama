@@ -1,11 +1,14 @@
 -- ObsiGama 1.2.0 (Stage I: Reliability & Security). Migration 7.
 -- After: 20261125100100_reviews_and_catalog.sql
 --
--- Additive only: no table, column or row is dropped or rewritten, no existing function changes its signature.
+-- Additive: no table, column or row is dropped, no existing function changes its signature. The one type change
+-- widens play_sessions.duration_ms from integer to bigint (every old value fits; the table is rewritten once,
+-- under a short exclusive lock).
 -- ingest_batch() (used by ObsiGama <= 1.1 and every released game) keeps working unchanged.
 -- Safe to run more than once. Runs in one transaction: if any statement fails, nothing is applied.
 --
--- 1. play_sessions.runs + counters: one row may stand for several runs (offline roll-ups from SDK 0.2.0)
+-- 1. play_sessions.runs + counters: one row may stand for several runs (offline roll-ups from SDK 0.2.0);
+--    play_sessions.duration_ms becomes bigint, so a large roll-up keeps all of its play time (int4 stops at 2147483647 ms)
 -- 2. ingest_batch_v2(): per-user serialisation, `sessions` roll-ups, `stat` events with a run count `n`,
 --    `latest` stats in snapshots ordered by their own client time
 -- 3. server_info(): schema version and features (anon-readable, no data)
@@ -20,6 +23,9 @@ begin;
 -- 1. Runs per play_sessions row
 -- ---------------------------------------------------------------------
 alter table public.play_sessions add column if not exists runs integer not null default 1;
+-- A roll-up of many runs can exceed 2147483647 ms (~24.8 days): widen instead of clamping, so no play time is lost.
+-- No-op when it is already bigint.
+alter table public.play_sessions alter column duration_ms type bigint;
 do $$ begin
   if not exists (select 1 from pg_constraint where conname = 'play_sessions_runs_check') then
     alter table public.play_sessions add constraint play_sessions_runs_check check (runs between 1 and 100000);
@@ -162,9 +168,10 @@ begin
           if v_runs is null or v_runs < 1 or v_runs > 100000 then
             v_reason := 'bad run count';
           else
-            v_dur := least(greatest(coalesce((p ->> 'durationMs')::numeric, 0), 0), 86400000::numeric * v_runs, 2147483647)::bigint;
+            -- at most 24 h per run; no int4 clamp any more (duration_ms is bigint)
+            v_dur := least(greatest(coalesce((p ->> 'durationMs')::numeric, 0), 0), 86400000::numeric * v_runs)::bigint;
             insert into public.play_sessions (user_id, game_id, duration_ms, client_at, runs)
-            values (v_uid, p_game_id, v_dur::int, v_at, v_runs);
+            values (v_uid, p_game_id, v_dur, v_at, v_runs);
           end if;
         when 'snapshot' then
           -- backfill of progress no queued event carries: totals take the larger value, achievements union

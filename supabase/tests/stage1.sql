@@ -67,6 +67,24 @@ select pg_temp.ok((select array_agg(x ->> 'status' order by x ->> 'idem') from j
 select pg_temp.ok((select max(duration_ms) from play_sessions where user_id = auth.uid()) <= 2 * 86400000, 'roll-up duration clamped to 24 h per run');
 select pg_temp.ok((select ingest_batch_v2('mini-old-games', 2, (select jsonb_agg(jsonb_build_object('idem', 'big' || i, 'at', 1, 'type', 'session', 'payload', '{}'::jsonb)) from generate_series(1, 201) i)) ->> 'error') = 'server', 'max 200 events per batch');
 
+-- large roll-ups: play time above 2147483647 ms (int4) is kept in full, not clamped
+reset role;
+select pg_temp.ok((select data_type from information_schema.columns where table_schema = 'public' and table_name = 'play_sessions' and column_name = 'duration_ms') = 'bigint', 'play_sessions.duration_ms is bigint');
+select coalesce((select playtime_ms from user_library where user_id = '00000000-0000-0000-0000-00000000000c' and game_id = 'hellvault'), 0) as pt0 \gset
+set role authenticated;
+select ingest_batch_v2('hellvault', 1, '[
+  {"idem": "huge1", "at": 1700000000000, "type": "sessions", "payload": {"count": 100, "durationMs": 3000000000, "day": "2023-11-14"}},
+  {"idem": "huge2", "at": 1700000000000, "type": "sessions", "payload": {"count": 100000, "durationMs": 8640000000000, "day": "2023-11-15"}},
+  {"idem": "huge3", "at": 1700000000000, "type": "sessions", "payload": {"count": 30, "durationMs": 2147483648, "day": "2023-11-16"}}
+]'::jsonb) as r6 \gset
+select pg_temp.ok((select bool_and(x ->> 'status' = 'accepted') from jsonb_array_elements(:'r6'::jsonb -> 'results') x), 'large roll-ups accepted');
+select pg_temp.ok((select duration_ms from play_sessions where user_id = auth.uid() and game_id = 'hellvault' and runs = 100) = 3000000000, 'roll-up above int4 keeps its full play time');
+select pg_temp.ok((select duration_ms from play_sessions where user_id = auth.uid() and game_id = 'hellvault' and runs = 100000) = 8640000000000, 'largest allowed roll-up (100000 runs x 24 h) kept in full');
+select pg_temp.ok((select duration_ms from play_sessions where user_id = auth.uid() and game_id = 'hellvault' and runs = 30) = 2147483648, 'int4 max + 1 kept exactly');
+select pg_temp.ok((select playtime_ms from user_library where user_id = auth.uid() and game_id = 'hellvault') = :pt0 + 3000000000 + 8640000000000 + 2147483648, 'library playtime sums the large roll-ups exactly');
+select pg_temp.ok((select ingest_batch_v2('hellvault', 1, '[{"idem": "huge4", "at": 1700000000000, "type": "sessions", "payload": {"count": 1, "durationMs": 9e18}}]'::jsonb) -> 'results' -> 0 ->> 'status') = 'accepted', 'absurd duration still accepted');
+select pg_temp.ok((select duration_ms from play_sessions where user_id = auth.uid() and game_id = 'hellvault' and runs = 1 order by id desc limit 1) = 86400000, 'and clamped to 24 h per run');
+
 -- snapshot: "latest" stats keep their own client time; an older snapshot value does not overwrite a newer one
 select ingest_batch_v2('hellvault', 1, '[{"idem": "snapL1", "at": 1700000100000, "type": "snapshot", "payload": {"stats": {"kills": 7}, "achievements": {}, "best": {}}}]'::jsonb) as r5 \gset
 select pg_temp.ok((:'r5'::jsonb -> 'stats' ->> 'kills')::numeric = 7, 'v2 snapshot applies totals with max()');
