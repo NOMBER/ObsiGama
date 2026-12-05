@@ -179,7 +179,7 @@ describe("sync guarantees", () => {
       const sentEvents = h.requests.flatMap((r) => r.events).length;
       if (batched) expect(sentEvents).toBeLessThan(2000); // roll-ups go whole
       else expect(h.requests.flatMap((r) => r.events).some((e) => e.type === "sessions")).toBe(false);
-    });
+    }, 60_000); // heavy: 5,000 runs; shared CI runners are slower than a laptop
   }
 
   it("a split event stays split when the hub gains batched-events mid-way (no double counting)", async () => {
