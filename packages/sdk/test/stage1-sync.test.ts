@@ -293,21 +293,23 @@ describe("account isolation", () => {
     expect(c.getStatus().unassigned).toBeGreaterThan(0);
   });
 
-  it("declining the dialog keeps unassigned results on the device", async () => {
+  it("declining the first dialog keeps the results on the device; allowing later adds them", async () => {
     const srv = fakeServer();
     const h = hub(srv);
     const c = await client(h);
     await run(c, 3); // toggle off: unassigned
     (h.api.requestLink as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: "denied" });
     await c.setConnect(true);
-    const un = c.getStatus().unassigned;
-    expect(c.getStatus().state).toBe("link-denied");
+    // never linked yet: they wait for the first consent dialog (shown as pending, not as "unassigned")
+    const un = c.getStatus().pending;
+    expect(c.getStatus()).toMatchObject({ state: "link-denied", unassigned: 0 });
     expect(un).toBeGreaterThan(0);
+    expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ unassigned: un }));
     expect(srv.get("u1").runs).toBe(0);
     // allowing it later (first link, dialog names the account and the count) adds them
     await c.syncNow();
     expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ unassigned: un }));
-    await vi.waitFor(() => expect(c.getStatus().unassigned).toBe(0));
+    await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
     expect(srv.get("u1").runs).toBe(1);
   });
 

@@ -272,7 +272,11 @@ export class SClient {
   }
 
   getStatus(): SyncStatus {
-    const unassigned = this.state.queue.filter((e) => e.acct == null).length;
+    // Before the first link, results without an account simply wait for the consent dialog (which names the account
+    // and the count): they count as pending. Once linked, they need an explicit choice: unassigned.
+    const firstLink = this.state.linkedUserId == null;
+    const noAcct = this.state.queue.filter((e) => e.acct == null).length;
+    const unassigned = firstLink ? 0 : noAcct;
     const base = { pending: this.state.queue.length - unassigned, unassigned, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
     if (!this.state.connect) return { ...base, state: "off" };
     const api = this.platform();
@@ -285,7 +289,7 @@ export class SClient {
     if (!ps.signedIn) return { ...base, state: "signed-out" };
     if (this.state.linkDenied) return { ...base, state: "link-denied" };
     const key = accountKeyOf(ps);
-    base.pending = this.state.queue.filter((e) => e.acct != null && sameAccount(e.acct, ps)).length;
+    base.pending = this.state.queue.filter((e) => e.acct != null && sameAccount(e.acct, ps)).length + (firstLink ? noAcct : 0);
     if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) return { ...base, state: "needs-link" };
     if (this.busy) return { ...base, state: "syncing" };
     if (this.state.lastError && base.pending) return { ...base, state: "error" };
