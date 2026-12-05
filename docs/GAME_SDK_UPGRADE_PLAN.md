@@ -64,7 +64,9 @@ With SDK 0.2.0 from this PR dropped into copies of both repositories:
 | Server without migration 7 | SDK splits roll-ups into plain events (`mode: split`) and strips `n`; hub falls back to `ingest_batch` |
 | Older hub (1.1.0) | No `accountKey`: the SDK uses the user id, as 0.1.x did; no `import-consent`: the hub may skip the dialog for a re-link |
 | `.bak` file next to `obsigama-sync.json` | Expected (crash safety); same folder, same plugin, never `data.json` |
-| Bundle size | About +6 KB minified (queue/roll-up code) |
+| Bundle size | HELLVAULT `main.js` 303.9 → 320.9 KB (+17 KB, measured on the scratch build); Mini Old Games similar |
 | Mobile | No Node APIs; timers fall back gracefully when `window` is missing (tested in the games' sandboxes) |
 
-Rollback for a game: revert its PR (the 0.1.x code reads the 0.2.0 state file; unknown fields are ignored).
+Rollback for a game: revert its PR. 0.1.x loads the 0.2.0 state file (unknown fields are ignored), but roll-up
+events (`sessions`, `n`) still in the queue would be rejected by 0.1.x's path, so let the queue sync empty
+(status "Synced", nothing pending or unassigned) before downgrading.
