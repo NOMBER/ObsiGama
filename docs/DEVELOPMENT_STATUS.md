@@ -25,15 +25,45 @@ Production database **not touched**.
 - Found while testing and fixed: SDK 0.2.0 sent `n` on deltas within one run's cap; an old server would have answered
   `retry` forever (`test/hub-sdk-compat.test.ts`).
 
-### Tests actually run (1 Dec 2026, Node 24, Postgres 17 scratch cluster, Supabase stub)
+### Owner review fixes (5 Dec 2026, same branch, same PR)
 
-- `npm run check` (build + lint + unit tests): passed. 18 test files, 104 tests (baseline: 10 files, 55 tests).
-- `scripts/test-sql.sh`: passed. Fresh install 1→7 + `smoke.sql` (73) + `stage1.sql` (37); upgrade path 1→6 with
-  smoke data, then 7, then `stage1.sql` (37); rollback test (2).
+1. **Stale answers after an account/server switch**: `SessionEpoch` (`src/session-epoch.ts`) changes with the client and
+   the signed-in user; every read (notifications, profile, username, library ids, friends, reviews, catalog) is
+   checked after its await and dropped if the session changed. The hub clears the bell on a switch.
+   `test/session-race.test.ts`.
+2. **RequestCache.invalidate()**: per-key generation; a load started before the invalidation never writes back.
+3. **Events and accounts**: a result made while signed out or while another account is signed in is *unassigned*
+   (never put into the previous account's queue, never sent by itself). It is added to an account only explicitly:
+   "Add to @user" (`assignUnassigned()`, settings row) or the hub's consent dialog, which names the account and the
+   count (`LinkRequest.unassigned`; the hub always asks when it is > 0). Offline / hub-less play keeps the linked account.
+4. **Large roll-ups**: `play_sessions.duration_ms` → `bigint` in migration 7; the int4 clamp is gone (24 h per run cap
+   stays). SQL tests above 2147483647 ms.
+5. **CI**: `.github/workflows/ci.yml` (pull requests, pushes to `main` and this branch): build, lint, unit tests,
+   SQL tests and the migration rehearsal on a throwaway Postgres 17 container. Read-only token, no secrets.
+6. **Fallback to the built-in server**: invalid custom fields still allow browsing on the built-in server, but game
+   sync is **paused** (games see "not configured", results stay queued) until the player confirms in the hub banner
+   + dialog. The confirmation is tied to a fingerprint of the fields; editing them pauses again.
+7. **Review privacy** (finding 22): reviews of "friends only" profiles are visible only to the author and accepted
+   friends, unless the author turns on `profiles.reviews_public` (default `false`, hub switch). Enforced in RLS and
+   in `get_game_reviews` / `get_game_reviews_page`, counters included. Put into migration 7 (not applied anywhere).
+8. **Game SDK upgrade plan**: `docs/GAME_SDK_UPGRADE_PLAN.md`. Game repositories untouched.
+9. **Migration procedure**: `supabase/procedures/stage1/` (read-only preflight, row counts, read-only verify, rollback)
+   and `scripts/rehearse-migration.sh` (1–6 with data → preflight → backup → apply → verify → re-apply → rollback →
+   re-apply → restore into a new database), run locally and in CI.
+
+### Tests actually run (5 Dec 2026, Node 24, Postgres 17 scratch cluster, Supabase stub; and in CI)
+
+- `npm run check` (build + lint + unit tests): passed. 21 test files, 120 tests (baseline: 10 files, 55 tests).
+- `scripts/test-sql.sh`: passed. Fresh install 1→7 + `smoke.sql` (73) + `stage1.sql` (61); upgrade path 1→6 with
+  smoke data, then 7, then `stage1.sql` (61); rollback test (4).
+- `scripts/rehearse-migration.sh`: passed (300 players, 1,011 sessions incl. values near the int4 limit, 150 reviews;
+  no table lost rows, play time sums unchanged, restored backup = pre-migration state).
+- GitHub Actions CI on the PR: both jobs green (see the PR checks).
 - Game compatibility (copies of HELLVAULT and Mini Old Games in a scratch folder, SDK 0.2.0 dropped in, nothing
   pushed): both build; HELLVAULT 15/15 and Mini Old Games 84 unit tests + 6 integration suites pass after the
   test-only edits described in `INTEGRATION.md` (file list includes `.bak`; snapshot totals exclude pending deltas).
   Without the edits: HELLVAULT 14/15 and Mini Old Games suite `test15.js` fail on exactly those assertions.
+  Re-run on 5 Dec 2026 with the final SDK (unassigned results): HELLVAULT 15/15, Mini Old Games 84/84 + all suites.
   This check found that SDK timers threw without `window` (Node tests) and could skip a save; fixed.
 - Not run: anything against real Supabase (by rule), Obsidian itself (no desktop here; manual checklist in
   `docs/TESTING.md`), iOS/Android.
@@ -41,18 +71,19 @@ Production database **not touched**.
 ### Open problems / follow-ups
 
 - Manual test in Obsidian is still needed (settings UI on 1.8.7 and 1.13+, offline view, consent dialog).
-- Games still vendor SDK 0.1.0/0.1.1; they get the sync fixes only after copying SDK 0.2.0 (no API change).
+- Games still vendor SDK 0.1.0/0.1.1; they get the sync fixes only after copying SDK 0.2.0
+  (`docs/GAME_SDK_UPGRADE_PLAN.md`, separate PRs).
 - SecretStorage for the session (needs `minAppVersion` ≥ 1.11.4 or a guarded path) – documented, not done.
 - `ingest_log` / `scores` retention (`docs/SUPABASE_BUDGET.md`) – needs approval.
-- Reviews of friends-only profiles stay visible (finding 22) – owner decision.
 - `hub-view.ts` is ~1,000 lines; split it at the start of Stage II.
 
 ### Owner actions
 
-1. Review the PR. 2. Back up production (`docs/DATABASE_MIGRATIONS.md`, Free plan has no automatic backups).
-3. Run the read-only pre-check, then migration 7 in the SQL editor. 4. Optionally insert `server_config.public_url`.
-5. Manual test in a test vault (`docs/TESTING.md`). 6. Approve merge and the 1.2.0 tag/release.
-7. Later: update the games' vendored SDK to 0.2.0.
+1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`), against the built-in server **before**
+migration 7 (tests the fallback paths) and after it. 3. Back up production (`docs/DATABASE_MIGRATIONS.md`, Free plan
+has no automatic backups). 4. `01_preflight.sql` → migration 7 → `03_verify.sql` (+ `row_counts.sql` before/after).
+5. Optionally insert `server_config.public_url`. 6. Approve merge and the 1.2.0 tag/release.
+7. Later: game SDK upgrades per `docs/GAME_SDK_UPGRADE_PLAN.md`.
 
 ### Next agent continues
 

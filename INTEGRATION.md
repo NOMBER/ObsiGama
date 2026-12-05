@@ -114,7 +114,7 @@ goes out with the next run or as soon as ObsiGama reports it is back (no polling
 (30 s → 30 min).
 
 Other calls: `reportStat(id, value)`, `submitScore(lb, value)`, `unlockAchievement(id)` (go out with the next sync),
-`syncNow()`, `getStatus()` / `on("status")` / `statusText(status, lang)`, `getStats()`, `getBest(lb)`,
+`syncNow()`, `assignUnassigned()` (see "Accounts" below), `getStatus()` / `on("status")` / `statusText(status, lang)`, `getStats()`, `getBest(lb)`,
 `getAchievements()`, `getServerStats()` (account-wide values from the last sync), `openPlatform()`.
 
 ## 4. What the player sees
@@ -169,10 +169,15 @@ SDK 0.2.0 work with hub 1.1.0.
 - **Accounts:** every event is tagged with the account it was made for (`PlatformStatus.accountKey` = server + user).
   It is never sent to another account. Progress synced to one account is offered to another only through
   `requestLink({ importLocal: true })`, which shows an explicit dialog.
+- **Unassigned results (SDK 0.2.0):** a run finished while the player is signed out of ObsiGama, or while another
+  account than the linked one is signed in, belongs to no account. It is never put into the previous account's queue
+  and never sent by itself; `getStatus().unassigned` counts these events. The player adds them explicitly: the
+  ready-made settings row shows "Add to @user" (`assignUnassigned()`), or the consent dialog (told the count via
+  `LinkRequest.unassigned`) names the account. Offline play (ObsiGama off or not installed) keeps the linked account.
 - **Crash-safe state:** `obsigama-sync.json` is written with a `.bak` copy first; a broken file is recovered from the other.
 - **Upgrading a game:** copy `packages/sdk/src` over your vendored copy (e.g. `src/obsigama/sdk/`). No code change is
   needed in the game. Bump your game's version as usual. HELLVAULT (0.1.0) and Mini Old Games (0.1.1) can upgrade
-  when convenient. Checked on 1 Dec 2026 by dropping SDK 0.2.0 into copies of both repos: both build; their own tests
+  when convenient; the step-by-step plan is `docs/GAME_SDK_UPGRADE_PLAN.md`. Checked on 1 Dec 2026 by dropping SDK 0.2.0 into copies of both repos: both build; their own tests
   pass after two test-only edits:
   - tests that assert the SDK writes only `obsigama-sync.json` must also allow `obsigama-sync.json.bak`;
   - tests that read a snapshot's `sum` totals right after offline runs must add the deltas sent in the same request
