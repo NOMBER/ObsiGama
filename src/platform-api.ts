@@ -29,7 +29,8 @@ export class SPlatformAPI implements PlatformAPI {
 
   getStatus(): PlatformStatus {
     const s = this.plugin.backend.status();
-    const st: PlatformStatus = { enabled: s.online, configured: s.configured, signedIn: s.signedIn, userId: s.userId, username: s.username };
+    // paused fallback: games see "not configured" and keep their results; nothing goes to a project the player did not choose
+    const st: PlatformStatus = { enabled: s.online, configured: s.configured && !s.syncPaused, signedIn: s.signedIn, userId: s.userId, username: s.username };
     if (s.accountKey) st.accountKey = s.accountKey;
     return st;
   }
@@ -55,6 +56,10 @@ export class SPlatformAPI implements PlatformAPI {
   requestLink(req: LinkRequest): Promise<LinkResponse> {
     const st = this.getStatus();
     if (!st.enabled) return Promise.resolve({ ok: false, error: "disabled", message: `${PLATFORM_NAME} is offline` });
+    if (!st.configured) {
+      void this.plugin.openHub();
+      return Promise.resolve({ ok: false, error: "server", message: pausedMessage(this.plugin.backend.status().syncPaused) });
+    }
     if (!st.signedIn || !st.userId) {
       void this.plugin.openHub();
       return Promise.resolve({ ok: false, error: "signed-out", message: `Sign in to ${PLATFORM_NAME} first` });
@@ -104,7 +109,7 @@ export class SPlatformAPI implements PlatformAPI {
   async submit(req: SubmitRequest): Promise<SubmitResponse> {
     const st = this.getStatus();
     if (!st.enabled) return { ok: false, error: "disabled" };
-    if (!st.configured) return { ok: false, error: "server", message: `${PLATFORM_NAME} has no server configured` };
+    if (!st.configured) return { ok: false, error: "server", message: pausedMessage(this.plugin.backend.status().syncPaused) };
     if (!st.signedIn) return { ok: false, error: "signed-out" };
     if (!this.isLinked(req.gameId)) return { ok: false, error: "not-linked" };
     if (!Array.isArray(req.events) || req.events.length > 200) return { ok: false, error: "server", message: "bad batch" };
@@ -140,6 +145,12 @@ export class SPlatformAPI implements PlatformAPI {
   openHub(): void {
     void this.plugin.openHub();
   }
+}
+
+function pausedMessage(paused: boolean): string {
+  return paused
+    ? `Sync is paused: the custom server in ${PLATFORM_NAME} settings is invalid. Results stay in the game until you fix it or confirm the built-in server in ${PLATFORM_NAME}.`
+    : `${PLATFORM_NAME} has no server configured`;
 }
 
 /** Results the game says belong to no account yet (SDK 0.2.0+), sanitised. */

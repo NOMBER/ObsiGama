@@ -1,6 +1,6 @@
 import { App, Notice, PluginSettingTab, Setting, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SUPABASE_URL, PLATFORM_NAME } from "./brand";
-import { serverOf } from "./server";
+import { serverOf, syncPaused } from "./server";
 import type SPlugin from "./main";
 
 export interface LinkedGame {
@@ -22,6 +22,11 @@ export interface SSettings {
   useRequestUrl: boolean;
   /** games the player allowed to sync, per account */
   linkedGames: Record<string, LinkedGame>;
+  /**
+   * fallbackFingerprint() of invalid custom server fields for which the player confirmed "sync to the built-in
+   * server". Empty = not confirmed: sync stays paused (see syncPaused()).
+   */
+  fallbackConfirmed: string;
 }
 
 export const DEFAULT_SETTINGS: SSettings = {
@@ -30,6 +35,7 @@ export const DEFAULT_SETTINGS: SSettings = {
   supabaseAnonKey: "",
   useRequestUrl: false,
   linkedGames: {},
+  fallbackConfirmed: "",
 };
 
 export function normalizeSettings(raw: unknown): SSettings {
@@ -40,6 +46,7 @@ export function normalizeSettings(raw: unknown): SSettings {
     supabaseAnonKey: typeof r.supabaseAnonKey === "string" ? r.supabaseAnonKey.trim() : "",
     useRequestUrl: r.useRequestUrl === true,
     linkedGames: r.linkedGames && typeof r.linkedGames === "object" ? { ...r.linkedGames } : {},
+    fallbackConfirmed: typeof r.fallbackConfirmed === "string" ? r.fallbackConfirmed : "",
   };
 }
 
@@ -212,10 +219,13 @@ export class SSettingTab extends PluginSettingTab {
 }
 
 /** One line for settings: which server is used, and why the custom fields are ignored if they are. */
-export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string }): string {
+export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string; fallbackConfirmed?: string }): string {
   const srv = serverOf(s);
   if (srv.custom) return `Your server: ${srv.url}`;
-  if (srv.problem) return `Official server (${srv.problem.replace(/ Using the built-in .*$/, "")} Fix the fields or clear both, then press Apply.)`;
+  if (srv.problem) {
+    const sync = syncPaused(s) ? "Game sync is paused until you fix them or confirm the built-in server in the hub." : "Game sync uses the official server (confirmed).";
+    return `Official server for browsing (${srv.problem.replace(/ Using the built-in .*$/, "")} Fix the fields or clear both, then press Apply.) ${sync}`;
+  }
   return `Official ${PLATFORM_NAME} server`;
 }
 

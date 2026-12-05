@@ -35,6 +35,28 @@ export function serverOf(s: ServerFields): ResolvedServer {
 }
 
 /** What is wrong with a custom server, or null when it can be used. */
+/**
+ * Fingerprint of the custom server fields as typed (not a secret: a short hash). The player's "use the built-in
+ * server for sync" confirmation is stored with it, so it no longer applies as soon as the fields change.
+ */
+export function fallbackFingerprint(s: ServerFields): string {
+  let h = 0x811c9dc5;
+  const str = `${normalizeUrl(s.supabaseUrl)}\n${(s.supabaseAnonKey ?? "").trim()}`;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/**
+ * Sync is paused while the custom server fields are invalid (so the built-in server is used for browsing) and the
+ * player has not confirmed that game progress may go to the built-in server instead. Never silently to another project.
+ */
+export function syncPaused(s: ServerFields & { fallbackConfirmed?: string }): boolean {
+  return !!serverOf(s).problem && s.fallbackConfirmed !== fallbackFingerprint(s);
+}
+
 export function customServerProblem(urlRaw: string, keyRaw: string): string | null {
   const url = normalizeUrl(urlRaw), key = (keyRaw ?? "").trim();
   if (!url) return "Custom server: the project URL is empty.";

@@ -3,7 +3,7 @@ import { createClient, type Session, type SupabaseClient } from "@supabase/supab
 import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
-import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, type ResolvedServer } from "./server";
+import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, syncPaused, type ResolvedServer } from "./server";
 import { SessionEpoch } from "./session-epoch";
 import { freshCaps, isMissingFunction, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
@@ -22,6 +22,8 @@ export interface BackendStatus {
   customServer: boolean;
   /** why the custom server fields were ignored (the built-in server is used meanwhile) */
   serverProblem: string | null;
+  /** serverProblem is set and the player has not confirmed syncing game progress to the built-in server */
+  syncPaused: boolean;
 }
 
 export interface CatalogGame {
@@ -273,8 +275,12 @@ export class Backend {
       accountKey: userId ? accountKey(srv.url, userId) : null,
       customServer: srv.custom,
       serverProblem: srv.problem,
+      syncPaused: syncPaused(this.settings()),
     };
   }
+
+  /** Settings that status() reads changed without a reconnect (e.g. the fallback confirmation). */
+  changed(): void { this.emit(); }
 
   onChange(cb: () => void): () => void {
     this.listeners.add(cb);

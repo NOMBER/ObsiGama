@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SUPABASE_KEY, DEFAULT_SUPABASE_URL } from "../src/brand";
-import { accountKey, customServerProblem, isSecretKey, issuerUrl, serverId, serverOf, sessionBelongsTo, sessionKeyFor } from "../src/server";
+import { accountKey, customServerProblem, fallbackFingerprint, isSecretKey, issuerUrl, serverId, serverOf, sessionBelongsTo, sessionKeyFor, syncPaused } from "../src/server";
 
 const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 const jwt = (payload: Record<string, unknown>) => "eyJhbGciOiJIUzI1NiJ9." + b64(payload) + ".signaturepart";
@@ -68,5 +68,23 @@ describe("per-server identity", () => {
     expect(sessionKeyFor(issuerUrl(s)!)).toBe(sessionKeyFor("https://b.supabase.co"));
     const builtIn = JSON.stringify({ access_token: jwt({ iss: DEFAULT_SUPABASE_URL + "/auth/v1" }) });
     expect(sessionKeyFor(issuerUrl(builtIn)!)).toBe("obsigama-auth");
+  });
+});
+
+describe("fallback to the built-in server needs explicit confirmation", () => {
+  const bad = { supabaseUrl: "https://myproj.supabase.co", supabaseAnonKey: "sb_secret_abcdefghijklmnopqrstuvwxyz" };
+  it("invalid custom fields pause sync until confirmed", () => {
+    expect(syncPaused({ ...bad })).toBe(true);
+    expect(syncPaused({ ...bad, fallbackConfirmed: "" })).toBe(true);
+    expect(syncPaused({ ...bad, fallbackConfirmed: fallbackFingerprint(bad) })).toBe(false);
+  });
+  it("a confirmation stops applying as soon as the fields change", () => {
+    const confirmed = fallbackFingerprint(bad);
+    expect(syncPaused({ supabaseUrl: "https://other.supabase.co", supabaseAnonKey: bad.supabaseAnonKey, fallbackConfirmed: confirmed })).toBe(true);
+    expect(syncPaused({ supabaseUrl: "notaurl", supabaseAnonKey: "", fallbackConfirmed: confirmed })).toBe(true);
+  });
+  it("no pause with the built-in server or a valid custom server", () => {
+    expect(syncPaused({ supabaseUrl: "", supabaseAnonKey: "" })).toBe(false);
+    expect(syncPaused({ supabaseUrl: "https://myproj.supabase.co", supabaseAnonKey: "sb_publishable_abcdefghijklmnopqrstuv" })).toBe(false);
   });
 });

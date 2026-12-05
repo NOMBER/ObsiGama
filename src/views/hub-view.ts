@@ -62,7 +62,7 @@ export class HubView extends ItemView {
   async onOpen(): Promise<void> {
     this.unsub = this.plugin.backend.onChange(() => {
       const s = this.plugin.backend.status();
-      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}`;
+      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}|${s.syncPaused}`;
       if (key === this.lastAuthKey) return;
       this.lastAuthKey = key;
       this.scopeCache();
@@ -145,7 +145,15 @@ export class HubView extends ItemView {
     if (st.serverProblem) {
       // invalid custom fields: the built-in server is used; say so instead of failing with "Server is not configured"
       const warn = body.createDiv({ cls: "s-warn" });
-      warn.createSpan({ text: st.serverProblem + " " });
+      if (st.syncPaused) {
+        // never silently send game progress to another project than the one the player configured
+        warn.createSpan({
+          text: `${st.serverProblem} Game sync is paused: results stay in your games until you fix the server or confirm the built-in ${PLATFORM_NAME} server for sync. `,
+        });
+        warn.createEl("button", { text: `Sync to the built-in server`, cls: "mod-warning" }).onclick = () => void this.plugin.confirmFallback();
+      } else {
+        warn.createSpan({ text: `${st.serverProblem} Game sync uses the built-in server (you confirmed this). ` });
+      }
       warn.createEl("button", { text: "Open settings" }).onclick = () => this.plugin.openSettings();
     }
     if (!st.configured) {
