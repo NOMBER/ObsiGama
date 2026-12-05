@@ -142,6 +142,11 @@ export interface LinkRequest {
    * and say that local progress will be added to the account that is signed in now.
    */
   importLocal?: boolean;
+  /**
+   * SDK 0.2.0+: how many results on this device belong to no account yet. If the player allows the game, they are
+   * added to the account signed in now, so the hub's dialog should say so.
+   */
+  unassigned?: number;
 }
 
 export type LinkResponse = { ok: true; userId: string } | { ok: false; error: PlatformError | "denied"; message?: string };

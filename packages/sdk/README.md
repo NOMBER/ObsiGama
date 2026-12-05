@@ -16,8 +16,15 @@ addConnectSetting(containerEl, s, Setting, { lang: "en" });
   - Fix: a snapshot no longer drops queued runs (`session` events). Runs and playtime played offline are never lost.
   - Fix: a snapshot goes *after* events that were sent but not acknowledged, and its sum/count totals exclude what the
     queued deltas add, so a lost request followed by a snapshot cannot double count.
-  - Fix: progress made while the game's "Connect" toggle was off is sent as real runs/deltas after reconnecting
+  - Fix: progress made while the game's "Connect" toggle was off is kept as real runs/deltas
     (0.1.x merged it with `max()` and lost it when the account had more progress from another device).
+  - Unassigned results: a run made while the toggle is off, while the player is signed out of OBSIGAMA, or while
+    another account than the linked one is signed in belongs to no account (`acct: null`). It is never sent by
+    itself and never put into the previous account's queue. `getStatus().unassigned` counts these events; they are
+    added to an account only by an explicit choice: `client.assignUnassigned()` (the ready-made settings row shows
+    "Add to @user"), or by allowing the game in OBSIGAMA's consent dialog, which is told the count
+    (`LinkRequest.unassigned`) and names the account. Declining keeps them on the device. Offline play (OBSIGAMA
+    off or not installed) keeps binding runs to the linked account as before.
   - The queue never drops runs or deltas. Above 500 events, unsent events are rolled up: runs per client day
     (`sessions`: count, total, longest), deltas per stat with a run count `n`, best score / newest value only.
     Hubs that advertise `batched-events` take roll-ups whole; otherwise they are split into per-run events with

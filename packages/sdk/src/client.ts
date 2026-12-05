@@ -32,7 +32,14 @@ export type SyncState =
 
 export interface SyncStatus {
   state: SyncState;
+  /** events waiting for the account that is signed in now */
   pending: number;
+  /**
+   * Results kept on this device that belong to no account yet: played while the toggle was off, while signed out,
+   * or while another account than the linked one was signed in. Never sent by themselves: the player adds them to
+   * an account explicitly (assignUnassigned(), or by allowing the game for an account in the hub's dialog).
+   */
+  unassigned: number;
   lastSyncAt: number | null;
   lastError: string | null;
   platformName: string;
@@ -224,6 +231,32 @@ export class SClient {
     if (on) await this.flush({ interactive: true });
   }
 
+  /**
+   * The player's explicit choice: add the unassigned results (see SyncStatus.unassigned) to the account signed in
+   * in OBSIGAMA now. If the game is not allowed for that account yet, OBSIGAMA's consent dialog asks first (and
+   * names the account and the number of results). Returns how many results were assigned.
+   */
+  async assignUnassigned(): Promise<number> {
+    if (!this.state.connect || this.destroyed) return 0;
+    const api = this.platform();
+    const ps = api ? safe(() => api.getStatus()) : undefined;
+    if (!api || !ps || !ps.enabled || !ps.configured || !ps.signedIn || !ps.userId) return 0;
+    const before = this.state.queue.filter((e) => e.acct == null).length;
+    if (!before) return 0;
+    this.state.linkDenied = false;
+    if (sameAccount(this.state.linkedUserId, ps) && safeBool(() => api.isLinked(this.manifest.gameId))) {
+      const key = accountKeyOf(ps)!;
+      this.adoptAccountKey(ps);
+      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+      await this.persist();
+      this.notifyStatus();
+      await this.flush();
+    } else {
+      await this.flush({ interactive: true }); // the consent dialog assigns them when the player allows it
+    }
+    return before - this.state.queue.filter((e) => e.acct == null).length;
+  }
+
   /** Manual "Sync now" (may show OBSIGAMA's consent dialog). */
   syncNow(): Promise<void> {
     this.state.linkDenied = false;
@@ -239,7 +272,8 @@ export class SClient {
   }
 
   getStatus(): SyncStatus {
-    const base = { pending: this.state.queue.length, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
+    const unassigned = this.state.queue.filter((e) => e.acct == null).length;
+    const base = { pending: this.state.queue.length - unassigned, unassigned, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
     if (!this.state.connect) return { ...base, state: "off" };
     const api = this.platform();
     if (!api) return { ...base, state: "no-platform" };
@@ -251,7 +285,7 @@ export class SClient {
     if (!ps.signedIn) return { ...base, state: "signed-out" };
     if (this.state.linkDenied) return { ...base, state: "link-denied" };
     const key = accountKeyOf(ps);
-    base.pending = this.state.queue.filter((e) => e.acct == null || sameAccount(e.acct, ps)).length;
+    base.pending = this.state.queue.filter((e) => e.acct != null && sameAccount(e.acct, ps)).length;
     if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) return { ...base, state: "needs-link" };
     if (this.busy) return { ...base, state: "syncing" };
     if (this.state.lastError && base.pending) return { ...base, state: "error" };
@@ -311,7 +345,8 @@ export class SClient {
     if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) {
       if (!interactive) return; // never pop a dialog by itself after a run, never send to a new account by itself
       const importLocal = this.state.linkedUserId != null && !sameAccount(this.state.linkedUserId, ps);
-      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest, importLocal });
+      const unassigned = this.state.queue.filter((e) => e.acct == null).length;
+      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest, importLocal, unassigned });
       if (!res.ok) {
         if (res.error === "denied") this.state.linkDenied = true;
         this.state.lastError = res.message ?? res.error;
@@ -324,10 +359,11 @@ export class SClient {
       this.state.linkedUserId = key;
       this.state.linkDenied = false;
       this.state.snapshotFor = null;
+      // the player just allowed this account in a dialog that named it and the number of unassigned results
+      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
     }
     this.adoptAccountKey(ps);
-    // events made while the game was not linked yet belong to the account the player just allowed
-    for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+    // Unassigned results (acct null) are not touched here: they wait for an explicit choice (assignUnassigned()).
 
     if (!sameAccount(this.state.snapshotFor, ps)) {
       const at = this.now();
@@ -398,9 +434,10 @@ export class SClient {
 
   private queue(events: SyncEvent[]): void {
     if (!events.length) return;
-    // Always queued, also while the toggle is off: those events are unassigned (acct null) and go to the account
-    // the player allows next. Runs and deltas are never lost; long queues are rolled up, not truncated.
-    const acct = this.state.connect ? this.state.linkedUserId : null;
+    // Always queued. Runs and deltas are never lost; long queues are rolled up, not truncated.
+    // Bound to the linked account only while that account is (or may be) the one signed in; otherwise unassigned.
+    const api = this.platform();
+    const acct = accountForNewEvents(this.state.connect, this.state.linkedUserId, api ? safe(() => api.getStatus()) ?? null : null);
     for (const e of events) e.acct = acct;
     this.state.queue.push(...events);
     if (this.state.queue.length > ROLLUP_AT) {
@@ -517,6 +554,20 @@ export class SClient {
   private log(...a: unknown[]): void {
     (this.opts.log ?? console.warn)(...a);
   }
+}
+
+/**
+ * Which account a new result belongs to (exported for tests).
+ * - toggle off or never linked: none (unassigned);
+ * - OBSIGAMA absent, offline or without a server: the linked account (offline play; nothing can be sent to
+ *   another account meanwhile, events only ever go to the account key they carry);
+ * - signed out, or another account signed in: none. Never into the previous account's queue by itself.
+ */
+export function accountForNewEvents(connect: boolean, linked: string | null, ps: PlatformStatus | null): string | null {
+  if (!connect || linked == null) return null;
+  if (!ps || !ps.enabled || !ps.configured) return linked;
+  if (!ps.signedIn || !ps.userId) return null;
+  return sameAccount(linked, ps) ? accountKeyOf(ps) : null;
 }
 
 function accountKeyOf(ps: PlatformStatus): string | null {

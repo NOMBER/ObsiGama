@@ -59,8 +59,10 @@ export class SPlatformAPI implements PlatformAPI {
       void this.plugin.openHub();
       return Promise.resolve({ ok: false, error: "signed-out", message: `Sign in to ${PLATFORM_NAME} first` });
     }
-    // import-consent: progress synced to another account before always needs a fresh "yes"
-    if (!req.importLocal && this.isLinked(req.gameId)) return Promise.resolve({ ok: true, userId: st.userId });
+    // import-consent: progress synced to another account before, or results that belong to no account yet,
+    // always need a fresh "yes" that names the account
+    const unassigned = unassignedCount(req);
+    if (!linkNeedsDialog(req, this.isLinked(req.gameId))) return Promise.resolve({ ok: true, userId: st.userId });
     const accountKey = this.plugin.backend.status().accountKey;
     if (!accountKey) return Promise.resolve({ ok: false, error: "signed-out" });
     const pendingKey = `${accountKey}::${req.gameId}`;
@@ -68,7 +70,7 @@ export class SPlatformAPI implements PlatformAPI {
     if (existing) return existing;
     const userId = st.userId;
     const p = new Promise<LinkResponse>((resolve) => {
-      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, req.importLocal === true, (allowed) => {
+      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, req.importLocal === true, unassigned, (allowed) => {
         this.pendingLinks.delete(pendingKey);
         if (!allowed) return resolve({ ok: false, error: "denied" });
         // the player may have switched account while the dialog was open: the answer is only for the account it named
@@ -140,9 +142,21 @@ export class SPlatformAPI implements PlatformAPI {
   }
 }
 
+/** Results the game says belong to no account yet (SDK 0.2.0+), sanitised. */
+export function unassignedCount(req: Pick<LinkRequest, "unassigned">): number {
+  const n = req.unassigned;
+  return typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
+/** The consent dialog is skipped only for a game already allowed for this account that brings nothing new to add. */
+export function linkNeedsDialog(req: Pick<LinkRequest, "importLocal" | "unassigned">, alreadyLinked: boolean): boolean {
+  return !alreadyLinked || req.importLocal === true || unassignedCount(req) > 0;
+}
+
 class ConsentModal extends Modal {
   private decided = false;
-  constructor(app: App, private gameName: string, private username: string | null, private importLocal: boolean, private done: (allowed: boolean) => void) {
+  constructor(app: App, private gameName: string, private username: string | null, private importLocal: boolean,
+    private unassigned: number, private done: (allowed: boolean) => void) {
     super(app);
   }
   onOpen(): void {
@@ -156,6 +170,12 @@ class ConsentModal extends Modal {
       contentEl.createEl("p", {
         cls: "mod-warning",
         text: `The progress saved in this vault was synced to another account before. If you allow, it will also be added to ${who}. Choose "Not now" to keep it only on the other account.`,
+      });
+    }
+    if (this.unassigned > 0) {
+      contentEl.createEl("p", {
+        cls: "mod-warning",
+        text: `${this.unassigned} result(s) recorded in this vault belong to no account yet (played while sync was off, while signed out, or while another account was signed in). If you allow, they will be added to ${who}. Choose "Not now" to keep them only on this device.`,
       });
     }
     new Setting(contentEl)

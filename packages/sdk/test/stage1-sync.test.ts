@@ -139,6 +139,12 @@ describe("sync guarantees", () => {
     for (let i = 0; i < 4; i++) await run(c, 10); // local only
     await c.setConnect(true);
     await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
+    // the 4 local runs belong to no account until the player adds them explicitly
+    expect(c.getStatus().unassigned).toBeGreaterThan(0); // counted in queued events (a run is several)
+    expect(srv.get("u1").runs).toBe(1);
+    expect(await c.assignUnassigned()).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
+    expect(c.getStatus().unassigned).toBe(0);
     expect(srv.get("u1").runs).toBe(5);
     expect(srv.get("u1").stats.kills).toBe(1050); // 0.1.1: max(1000, 50) = 1000, the 40 offline kills were lost
   });
@@ -218,22 +224,91 @@ describe("account isolation", () => {
     await run(c, 3); // u2 is signed in, but this game was allowed for u1 only
     expect(h.requests.length).toBe(before);
     expect(c.getStatus().state).toBe("needs-link");
-    // the player explicitly allows the game for u2: ObsiGama is told this imports local progress
+    // the run played while u2 was signed in is not put into u1's queue: it is unassigned
+    const un = c.getStatus().unassigned;
+    expect(un).toBeGreaterThan(0);
+    // the player explicitly allows the game for u2: the dialog is told it imports local progress and the unassigned results
     await c.syncNow();
-    expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ importLocal: true }));
+    expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ importLocal: true, unassigned: un }));
     await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
-    // runs made while the game was allowed for u1 stay u1's, even if u2 was signed in when they were played;
-    // u2 gets only the confirmed import of local totals (snapshot), no runs of u1
-    expect(srv.get("u2").runs).toBe(0);
+    // u2 gets the run the player allowed for it + the confirmed import of local totals (snapshot); u1's run stays u1's
+    expect(srv.get("u2").runs).toBe(1);
     expect(srv.get("u2").stats.kills).toBe(5);
-    expect(h.requests.filter((r) => r.events.some((e) => e.type === "session")).length).toBe(0);
-    // back to u1 (consent again, because this device was last linked to u2): u1's parked runs go to u1
+    // back to u1 (consent again, because this device was last linked to u2): u1's parked run goes to u1
     Object.assign(h.status, { userId: "u1", username: "neo", accountKey: "srv:u1" });
     expect(c.getStatus().state).toBe("needs-link");
     await c.syncNow();
     await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
-    expect(srv.get("u1").runs).toBe(2);
+    expect(srv.get("u1").runs).toBe(1);
     expect(srv.get("u1").stats.kills).toBe(5);
+  });
+
+  it("after an account switch, new results never go into the previous account's queue; they wait for an explicit choice", async () => {
+    const srv = fakeServer();
+    const h = hub(srv);
+    const c = await client(h);
+    await c.setConnect(true);
+    await run(c, 1); // u1, sent
+    expect(srv.get("u1").runs).toBe(1);
+    Object.assign(h.status, { userId: "u2", username: "trinity", accountKey: "srv:u2" });
+    await run(c, 4);
+    await run(c, 4);
+    const un = c.getStatus().unassigned;
+    expect(c.getStatus()).toMatchObject({ state: "needs-link", pending: 0 });
+    expect(un).toBeGreaterThan(0);
+    // the player switches back to u1 without choosing anything: the u2-era runs are NOT sent to u1 by themselves
+    Object.assign(h.status, { userId: "u1", username: "neo", accountKey: "srv:u1" });
+    await c.flush();
+    await c.syncNow();
+    await run(c, 1); // a new u1 run is sent normally
+    expect(srv.get("u1").runs).toBe(2);
+    expect(srv.get("u2").runs).toBe(0);
+    expect(c.getStatus().state).toBe("synced");
+    expect(c.getStatus().unassigned).toBeGreaterThan(0); // still there (merged deltas may count fewer events)
+    // explicit choice: add them to u1 (the game is allowed for u1, so no dialog is needed)
+    (h.api.requestLink as ReturnType<typeof vi.fn>).mockClear();
+    expect(await c.assignUnassigned()).toBeGreaterThan(0);
+    expect(h.api.requestLink).not.toHaveBeenCalled();
+    expect(srv.get("u1").runs).toBe(4);
+    expect(srv.get("u1").stats.kills).toBe(10);
+    expect(c.getStatus()).toMatchObject({ state: "synced", unassigned: 0, pending: 0 });
+  });
+
+  it("results played while signed out are unassigned; offline or hub-less play keeps the linked account", async () => {
+    const srv = fakeServer();
+    const h = hub(srv);
+    let present = true;
+    const c = await SClient.create({ plugin, manifest: G, storage: memoryStorage(), platform: () => (present ? h.api : null), setTimer: () => 0, clearTimer: () => {}, log: () => {} });
+    await c.setConnect(true);
+    h.status.enabled = false;
+    await run(c); // ObsiGama offline: still u1's
+    present = false;
+    await run(c); // ObsiGama not running at all: still u1's
+    present = true;
+    Object.assign(h.status, { enabled: true, signedIn: false, userId: null, username: null, accountKey: undefined });
+    await run(c); // signed out: could be anyone next
+    Object.assign(h.status, { signedIn: true, userId: "u1", username: "neo", accountKey: "srv:u1" });
+    await c.syncNow();
+    expect(srv.get("u1").runs).toBe(2);
+    expect(c.getStatus().unassigned).toBeGreaterThan(0);
+  });
+
+  it("declining the dialog keeps unassigned results on the device", async () => {
+    const srv = fakeServer();
+    const h = hub(srv);
+    const c = await client(h);
+    await run(c, 3); // toggle off: unassigned
+    (h.api.requestLink as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: "denied" });
+    await c.setConnect(true);
+    const un = c.getStatus().unassigned;
+    expect(c.getStatus().state).toBe("link-denied");
+    expect(un).toBeGreaterThan(0);
+    expect(srv.get("u1").runs).toBe(0);
+    // allowing it later (first link, dialog names the account and the count) adds them
+    await c.syncNow();
+    expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ unassigned: un }));
+    await vi.waitFor(() => expect(c.getStatus().unassigned).toBe(0));
+    expect(srv.get("u1").runs).toBe(1);
   });
 
   it("the same user id on another server is another account", async () => {
