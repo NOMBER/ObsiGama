@@ -70,4 +70,29 @@ describe("request cache", () => {
     cache.invalidate("profile:");
     expect(cache.size).toBe(1);
   });
+
+  it("a load started before invalidate() never writes its (stale) result into the cache", async () => {
+    const cache = new RequestCache({ ttlMs: 1000, max: 10 });
+    let release!: (v: string) => void;
+    const old = cache.get("profile:me", () => new Promise<string>((r) => { release = r; }));
+    cache.invalidate("profile:");
+    // a fresh load after the invalidation runs on its own and is cached
+    expect(await cache.get("profile:me", () => Promise.resolve("fresh"))).toBe("fresh");
+    release("stale");
+    expect(await old).toBe("stale"); // the caller that asked before still gets its answer
+    expect(cache.peek("profile:me")).toBe("fresh");
+    // and the next reader gets the fresh value, not the stale one
+    expect(await cache.get("profile:me", () => Promise.resolve("again"))).toBe("fresh");
+  });
+
+  it("a stale load finishing after invalidate() leaves the key empty when nothing newer ran", async () => {
+    const cache = new RequestCache({ ttlMs: 1000, max: 10 });
+    let release!: (v: number) => void;
+    const old = cache.get("friends", () => new Promise<number>((r) => { release = r; }));
+    cache.invalidate("friends");
+    release(1);
+    await old;
+    expect(cache.peek("friends")).toBeUndefined();
+    expect(await cache.get("friends", () => Promise.resolve(2))).toBe(2);
+  });
 });

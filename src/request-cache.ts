@@ -14,6 +14,8 @@ export class RequestCache {
   private inflight = new Map<string, Promise<unknown>>();
   private scopeKey = "";
   private epoch = 0;
+  /** bumped by invalidate(); a load started under an older generation of its key never writes its result */
+  private keyGen = new Map<string, number>();
   private now: () => number;
 
   constructor(private opts: CacheOptions) {
@@ -36,9 +38,9 @@ export class RequestCache {
     }
     const running = this.inflight.get(key);
     if (running) return running as Promise<T>;
-    const epoch = this.epoch;
+    const epoch = this.epoch, gen = this.keyGen.get(key) ?? 0;
     const p = load().then((data) => {
-      if (epoch === this.epoch) this.put(key, data, ttlMs);
+      if (epoch === this.epoch && gen === (this.keyGen.get(key) ?? 0)) this.put(key, data, ttlMs);
       return data;
     }).finally(() => {
       if (this.inflight.get(key) === p) this.inflight.delete(key);
@@ -66,12 +68,17 @@ export class RequestCache {
   invalidate(prefix?: string): void {
     if (!prefix) return this.clear();
     for (const k of [...this.entries.keys()]) if (k.startsWith(prefix)) this.entries.delete(k);
-    for (const k of [...this.inflight.keys()]) if (k.startsWith(prefix)) this.inflight.delete(k);
+    for (const k of [...this.inflight.keys()]) {
+      if (!k.startsWith(prefix)) continue;
+      this.inflight.delete(k);
+      this.keyGen.set(k, (this.keyGen.get(k) ?? 0) + 1); // the running load must not write back stale data
+    }
   }
 
   clear(): void {
     this.entries.clear();
     this.inflight.clear();
+    this.keyGen.clear(); // the epoch bump already stops every running load
     this.epoch++;
   }
 
