@@ -47,6 +47,13 @@ jobs:
       - name: Tests (hub + SDK)
         run: npm test
 
+      # headless Chrome (preinstalled on ubuntu-latest), not Obsidian: every screen at 360-1600 px in EN and RU must
+      # have no horizontal overflow and one shared left edge for the page column
+      - name: Layout check (headless Chrome)
+        env:
+          LANGS: en ru
+        run: bash scripts/ui-harness/qa.sh "$RUNNER_TEMP/obsigama-qa" check
+
       - name: Prepare test build (only the 3 plugin files)
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}

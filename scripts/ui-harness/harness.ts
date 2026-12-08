@@ -91,7 +91,28 @@ const v9 = (canPublish = false) => ({
   feed: (a: any) => ({ items: feedItems().filter((i) => a.types.includes(i.kind)).filter((i) => !a.friends || (i.kind === "review" && i.author.id === UU(2))).filter((i) => !a.library || base.libraryIds!.includes(i.game_id)).slice(0, a.limit), next: null }),
   game: (a: any) => ({ items: newsRows.filter((n) => n.game_id === a.id), next: null, can_publish: canPublish }),
 });
-const s4: Scenario = { ...base, catalog: datedCatalog, reviews };
+const s4: Scenario = { ...base, catalog: datedCatalog, reviews, statNames: {
+  "mini-old-games": { "snake.best": "Snake: best score", "tetris.best": "Tetris: best score", "2048.best": "2048: best score", "minesweeper.wins": "Minesweeper: wins", "snake.runs": "Snake: games played", "tetris.runs": "Tetris: games played", "pong.wins": "Pong: wins", "memory.best": "Memory: best score", "sudoku.wins": "Sudoku: wins", "flappy.best": "Flappy Bird: best score" },
+  hellvault: { k_boss: "Bosses defeated", max_zones: "Zones visited (best run)", lore_pages: "Diary pages found" },
+} };
+
+// profile with many stats per game (raw keys + metadata names), many achievements and badges
+const richMe: Profile = {
+  ...me,
+  games: [
+    { game_id: "mini-old-games", name: "Mini Old Games", icon_url: null, runs: 96, playtime_ms: 5.4e6 * 3, last_played_at: iso(30), achievements: 12, achievements_total: 30,
+      stats: { "snake.best": 84, "tetris.best": 12040, "2048.best": 2048, "minesweeper.wins": 7, "snake.runs": 40, "tetris.runs": 31, "pong.wins": 3, "memory.best": 18, "sudoku.wins": 0, "flappy.best": 22, "an_extremely_long_statistic_name_without_any_label_at_all": 1, notes: "" },
+      best: { best_snake: 84 } },
+    { game_id: "hellvault", name: "HELLVAULT", icon_url: null, runs: 32, playtime_ms: 4.1e6, last_played_at: iso(60 * 26), achievements: 5, achievements_total: 20, stats: { k_boss: 2, max_zones: 4, lore_pages: 7, got_shotgun: 1 }, best: { best_floor: 9, kills: 311 } },
+    { game_id: "star-notes", name: "Star Notes", icon_url: null, runs: 0, playtime_ms: 0, last_played_at: null, achievements: 0, achievements_total: 8, stats: null, best: null },
+  ],
+  recent_achievements: Array.from({ length: 14 }, (_, i) => ({ game_id: i % 2 ? "hellvault" : "mini-old-games", ach_id: "a" + i, name: ["Snake charmer", "First boss down", "Iron will", "Speedrunner", "Cartographer", "Chronicler", "Double brackets"][i % 7] + (i > 6 ? " II" : ""), icon: ["🐍", "🔥", "🛡", "⏱", "🗺️", "📜", "[["][i % 7], unlocked_at: iso(35 + i * 300) })),
+  badges: [...me.badges!, { id: "b3", name: "Collector", description: "Own 3 games", icon_url: null, awarded_at: iso(60 * 24 * 20) }, { id: "b4", name: "Achievement hunter with a long name", description: null, icon_url: null, awarded_at: iso(60 * 24 * 10) }],
+};
+const longMe: Profile = {
+  ...richMe, id: "u7", username: "A_very_long_nick_20", display_name: "Display name that is quite long for a header", avatar_url: null, relation: "friend",
+  games: [{ ...richMe.games![1], name: "A game with an exceptionally long title that keeps going and going" }, richMe.games![0]],
+};
 
 const scenarios: Record<string, { sc: Scenario; route?: any; prefs?: any; lang?: string; news?: any }> = {
   "news-feed": { sc: { ...s4, news: v9() }, route: { section: "news" } },
@@ -144,6 +165,25 @@ const scenarios: Record<string, { sc: Scenario; route?: any; prefs?: any; lang?:
   "many-games": { sc: { ...base, catalog: many(520), installed: [...base.installed!, ...Array.from({ length: 520 }, (_, i) => `gen-${i}-plugin`)] }, route: { section: "library" } },
   auth: { sc: { ...base, user: null }, route: { section: "auth" } },
   compact: { sc: base },
+  // ---------- QA pass (t65u): every screen, edge cases ----------
+  "qa-home": { sc: s4 },
+  "qa-news": { sc: { ...s4, news: v9() }, route: { section: "news" } },
+  "qa-news-long": { sc: { ...s4, reviews: [rv(7, "A_very_long_nickname", "hellvault", 20, true, ("This review is long on purpose to check that the feed stays readable. ").repeat(12)), ...reviews] }, route: { section: "news" } },
+  "qa-news-active": { sc: { ...s4, news: v9() }, route: { section: "news" }, news: { type: "reviews", friends: true, library: true } },
+  "qa-library": { sc: s4, route: { section: "library" } },
+  "qa-catalog": { sc: s4, route: { section: "catalog" } },
+  "qa-game": { sc: { ...s4, news: v9() }, route: { section: "game", gameId: "hellvault", gameTab: "about" } },
+  "qa-game-updates": { sc: { ...s4, news: v9() }, route: { section: "game", gameId: "hellvault", gameTab: "updates" } },
+  "qa-game-reviews": { sc: s4, route: { section: "game", gameId: "hellvault", gameTab: "reviews" } },
+  "qa-friends": { sc: s4, route: { section: "friends" } },
+  "qa-notifications": { sc: s4, route: { section: "notifications" } },
+  "qa-profile": { sc: { ...s4, profiles: { nombertest: richMe } }, route: { section: "profile" } },
+  "qa-profile-level": { sc: { ...s4, profiles: { nombertest: richMe }, levels: { u1: 6400 } }, route: { section: "profile" } },
+  "qa-profile-long": { sc: { ...s4, profiles: { nombertest: richMe, [longMe.username.toLowerCase()]: longMe } }, route: { section: "profile", profileName: longMe.username } },
+  "qa-profile-empty": { sc: { user: { id: "u9", username: "Newbie" }, catalog: datedCatalog, profiles: { newbie: { ...me, id: "u9", username: "Newbie", display_name: null, bio: null, games: [], counts: { runs: 0, games: 0, achievements: 0, friends: 0 }, recent_achievements: [], activity: [], badges: [], friends: [] } } }, route: { section: "profile" } },
+  "qa-auth": { sc: { ...base, user: null }, route: { section: "auth" } },
+  "qa-offline": { sc: { ...s4, online: false }, route: { section: "library" } },
+  "qa-offline-news": { sc: { ...s4, online: false }, route: { section: "news" } },
   medium: { sc: base, route: { section: "library" } },
 };
 
@@ -152,8 +192,13 @@ async function main() {
   const name = q.get("s") ?? "home";
   const s = scenarios[name];
   (globalThis as any).__ogLang = s.lang ?? "en";
-  const f = makeFakePlugin(s.sc);
-  setLanguage(f.plugin.settings.language, s.lang ?? "en");
+  const themeQ = q.get("theme");
+  const langQ = q.get("lang");
+  const sc: Scenario = themeQ ? { ...s.sc, settings: { ...(s.sc.settings ?? {}), theme: themeQ as any } } : s.sc;
+  const lang = langQ ?? s.lang ?? "en";
+  (globalThis as any).__ogLang = lang;
+  const f = makeFakePlugin(sc);
+  setLanguage(f.plugin.settings.language, lang);
   await f.prefs.load();
   if (s.prefs) f.prefs.setDevice(s.prefs);
   if (name === "home" || name === "library") { f.prefs.toggleFavorite("srv1:u1", "hellvault"); }
@@ -174,6 +219,35 @@ async function main() {
     if (target && box) box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
   }
   await new Promise((r) => setTimeout(r, 200));
+  if (q.get("qa")) qaReport(view.contentEl);
   document.body.setAttribute("data-ready", "1");
 }
+/** Layout facts for scripts/ui-harness/qa.sh: horizontal overflow and the left edges of the page column's blocks. */
+function qaReport(root: HTMLElement): void {
+  const content = root.querySelector<HTMLElement>(".og-content");
+  const over: string[] = [];
+  const cw = content?.clientWidth ?? 0;
+  if (content && content.scrollWidth > content.clientWidth + 1) over.push(`og-content ${content.scrollWidth}>${content.clientWidth}`);
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) over.push(`document ${document.documentElement.scrollWidth}>${document.documentElement.clientWidth}`);
+  // any element sticking out of the content column (ignores visually hidden helpers)
+  if (content) {
+    const r = content.getBoundingClientRect();
+    for (const el of Array.from(content.querySelectorAll<HTMLElement>("*"))) {
+      const b = el.getBoundingClientRect();
+      if (!b.width || el.closest(".og-visually-hidden, details:not([open]) > :not(summary)")) continue;
+      if (b.right > r.right + 1 || b.left < r.left - 1) { over.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")} ${Math.round(b.left)}..${Math.round(b.right)} vs ${Math.round(r.left)}..${Math.round(r.right)}`); if (over.length > 8) break; }
+    }
+  }
+  const page = content?.querySelector<HTMLElement>(":scope > .og-page") ?? content;
+  const lefts: Record<string, number> = {};
+  for (const el of Array.from(page?.children ?? []) as HTMLElement[]) {
+    if (el.classList.contains("og-visually-hidden") || !el.getBoundingClientRect().width) continue;
+    lefts[[...el.classList].slice(0, 3).join(".") || el.tagName] = Math.round(el.getBoundingClientRect().left);
+  }
+  const pre = document.createElement("pre");
+  pre.id = "qa-out";
+  pre.textContent = JSON.stringify({ cw, over, lefts });
+  document.body.appendChild(pre);
+}
+
 void main();
