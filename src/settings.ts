@@ -2,6 +2,8 @@ import { App, Notice, PluginSettingTab, Setting, requireApiVersion, type Setting
 import { DEFAULT_SUPABASE_URL, PLATFORM_NAME } from "./brand";
 import { serverOf, syncPaused } from "./server";
 import type SPlugin from "./main";
+import { normalizeTheme, type ThemeSetting } from "./ui/theme";
+import { t, type LangSetting } from "./i18n";
 
 export interface LinkedGame {
   userId: string;
@@ -27,6 +29,10 @@ export interface SSettings {
    * server". Empty = not confirmed: sync stays paused (see syncPaused()).
    */
   fallbackConfirmed: string;
+  /** hub look: ObsiGama Dark (default), ObsiGama Light, or the active Obsidian theme */
+  theme: ThemeSetting;
+  /** hub language: follow Obsidian ("auto"), English or Russian */
+  language: LangSetting;
 }
 
 export const DEFAULT_SETTINGS: SSettings = {
@@ -36,6 +42,8 @@ export const DEFAULT_SETTINGS: SSettings = {
   useRequestUrl: false,
   linkedGames: {},
   fallbackConfirmed: "",
+  theme: "dark",
+  language: "auto",
 };
 
 export function normalizeSettings(raw: unknown): SSettings {
@@ -47,6 +55,8 @@ export function normalizeSettings(raw: unknown): SSettings {
     useRequestUrl: r.useRequestUrl === true,
     linkedGames: r.linkedGames && typeof r.linkedGames === "object" ? { ...r.linkedGames } : {},
     fallbackConfirmed: typeof r.fallbackConfirmed === "string" ? r.fallbackConfirmed : "",
+    theme: normalizeTheme(r.theme),
+    language: r.language === "en" || r.language === "ru" ? r.language : "auto",
   };
 }
 
@@ -65,6 +75,22 @@ export class SSettingTab extends PluginSettingTab {
         name: "Online / sync",
         desc: `When off, ${PLATFORM_NAME} makes no network requests at all and accepts nothing from games. Games keep working locally; their results wait until you switch this back on.`,
         control: { type: "toggle", key: "online" },
+      },
+      {
+        type: "group",
+        heading: t("set.appearance"),
+        items: [
+          {
+            name: t("set.theme"),
+            desc: t("set.themeDesc"),
+            control: { type: "dropdown", key: "theme", options: themeOptions() },
+          },
+          {
+            name: t("set.language"),
+            desc: t("set.languageDesc"),
+            control: { type: "dropdown", key: "language", options: languageOptions() },
+          },
+        ],
       },
       {
         type: "group",
@@ -129,6 +155,19 @@ export class SSettingTab extends PluginSettingTab {
       await p.setOnline(Boolean(value));
       return;
     }
+    if (key === "theme") {
+      p.settings.theme = normalizeTheme(value);
+      await p.saveSettings(false);
+      p.refreshHub();
+      return;
+    }
+    if (key === "language") {
+      p.settings.language = value === "en" || value === "ru" ? value : "auto";
+      await p.saveSettings(false);
+      p.refreshHub();
+      this.refresh();
+      return;
+    }
     if (key === "supabaseUrl" || key === "supabaseAnonKey") {
       p.settings[key] = (typeof value === "string" ? value : "").trim();
       await p.saveSettings(false);
@@ -175,6 +214,21 @@ export class SSettingTab extends PluginSettingTab {
       .setDesc(`When off, ${PLATFORM_NAME} makes no network requests at all and accepts nothing from games. Games keep working locally; their results wait until you switch this back on.`)
       .addToggle((t) => t.setValue(p.settings.online).onChange(async (v) => {
         await p.setOnline(v);
+      }));
+
+    new Setting(containerEl).setName(t("set.appearance")).setHeading();
+    new Setting(containerEl).setName(t("set.theme")).setDesc(t("set.themeDesc"))
+      .addDropdown((d) => d.addOptions(themeOptions()).setValue(p.settings.theme).onChange(async (v) => {
+        p.settings.theme = normalizeTheme(v);
+        await p.saveSettings(false);
+        p.refreshHub();
+      }));
+    new Setting(containerEl).setName(t("set.language")).setDesc(t("set.languageDesc"))
+      .addDropdown((d) => d.addOptions(languageOptions()).setValue(p.settings.language).onChange(async (v) => {
+        p.settings.language = v === "en" || v === "ru" ? v : "auto";
+        await p.saveSettings(false);
+        p.refreshHub();
+        this.renderLegacy();
       }));
 
     new Setting(containerEl).setName("Advanced: custom server").setHeading();
@@ -231,4 +285,12 @@ export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string; fa
 
 function isOtherAccount(g: LinkedGame, st: { userId: string | null; accountKey: string | null }): boolean {
   return g.accountKey ? g.accountKey !== st.accountKey : g.userId !== st.userId;
+}
+
+function themeOptions(): Record<string, string> {
+  return { dark: t("set.themeDark"), light: t("set.themeLight"), native: t("set.themeNative") };
+}
+
+function languageOptions(): Record<string, string> {
+  return { auto: t("set.langAuto"), en: "English", ru: "Русский" };
 }

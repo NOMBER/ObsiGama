@@ -8,6 +8,9 @@ import { PluginDataFile } from "./plugin-data";
 import { OfflineStore } from "./offline-store";
 import { fallbackFingerprint, serverOf } from "./server";
 import { HubView } from "./views/hub-view";
+import { PrefsStore } from "./ui/prefs-store";
+import { setLanguage } from "./i18n";
+import { obsidianLanguage } from "./views/time";
 
 export default class SPlugin extends Plugin {
   settings!: SSettings;
@@ -15,6 +18,8 @@ export default class SPlugin extends Plugin {
   backend!: Backend;
   /** offline cache (catalog, library ids, recent launches, favourites) */
   offline!: OfflineStore;
+  /** per-account favourites / hidden games / launches and device view preferences (data.json "__ui") */
+  prefs!: PrefsStore;
   /** Public API for game plugins (see packages/sdk). */
   api!: SPlatformAPI;
 
@@ -23,6 +28,8 @@ export default class SPlugin extends Plugin {
     this.settings = normalizeSettings(await this.loadData());
     this.backend = new Backend(this, () => this.settings, this.dataFile);
     this.offline = new OfflineStore(this);
+    this.prefs = new PrefsStore(this);
+    setLanguage(this.settings.language, obsidianLanguage());
     this.backend.beforeSignOut = (key) => this.offline.forget(key);
     this.api = new SPlatformAPI(this);
 
@@ -43,13 +50,16 @@ export default class SPlugin extends Plugin {
     this.app.workspace.trigger(PLATFORM_UNLOAD_EVENT);
     this.backend?.teardown();
     void this.offline?.flushPending();
+    void this.prefs?.flushPending();
   }
 
   /** data.json was changed by a sync tool (Obsidian Sync, git, …): take the new settings and reconnect if needed. */
   async onExternalSettingsChange(): Promise<void> {
     this.settings = normalizeSettings(await this.loadData());
+    await this.prefs.reload();
     await this.backend.reconfigure();
     this.backend.changed();
+    this.refreshHub();
     this.api.notify();
   }
 
@@ -62,6 +72,15 @@ export default class SPlugin extends Plugin {
     this.settings.online = on;
     await this.saveSettings(true);
     new Notice(`${PLATFORM_NAME} is ${on ? "online" : "offline: no network requests"}`);
+  }
+
+  /** Theme or language changed: open hub views draw again. */
+  refreshHub(): void {
+    setLanguage(this.settings.language, obsidianLanguage());
+    for (const leaf of this.app.workspace.getLeavesOfType(HUB_VIEW_TYPE)) {
+      const v = leaf.view;
+      if (v instanceof HubView) v.refresh();
+    }
   }
 
   async openHub(): Promise<void> {
