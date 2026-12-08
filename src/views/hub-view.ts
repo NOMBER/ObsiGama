@@ -2,6 +2,7 @@
 // src/ui/screens/*, data loading in src/ui/data.ts, UI state in src/ui/route.ts and src/ui/prefs*.ts.
 // Account isolation: every backend status change that changes the account or the server re-scopes the cache,
 // wipes the auth form, resets the route and the back stack, and bumps the render sequence (stale renders stop).
+import { leaderboardUi } from "../ui/leaderboard";
 import { ItemView, Notice, type WorkspaceLeaf } from "obsidian";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame } from "../backend";
@@ -102,7 +103,7 @@ export class HubView extends ItemView {
     setLanguage(this.plugin.settings.language, obsidianLanguage());
     this.unsub = this.plugin.backend.onChange(() => {
       const s = this.plugin.backend.status();
-      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}|${s.syncPaused}`;
+      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}|${s.syncPaused}|${this.plugin.backend.supports("levels")}`;
       if (key === this.lastAuthKey) return;
       this.lastAuthKey = key;
       this.data.scope();
@@ -111,6 +112,7 @@ export class HubView extends ItemView {
         this.router.reset(routeAfterAccountChange(this.router.current, s.signedIn));
         libraryUi.search = "";
         catalogUi.search = "";
+        leaderboardUi.clear();
       }
       this.notices.items = [];
       this.notices.unread = 0;

@@ -35,6 +35,9 @@ export interface CatalogGame {
   icon_url: string | null;
   launch_command: string | null;
   in_store: boolean;
+  /** slots for a later server column (not selected today; the page shows them only when present and trusted) */
+  cover_url?: string | null;
+  screenshots?: string[] | null;
 }
 
 export interface NoticeRow {
@@ -121,6 +124,18 @@ export interface Profile {
   activity?: { kind: string; game_id: string | null; ref: string | null; payload: Record<string, unknown>; created_at: string; friend: string | null }[];
 }
 
+export interface LeaderboardDef { lb_id: string; name: string | null; sort: "asc" | "desc" }
+export interface LeaderboardRow { rank: number; user_id: string; username: string; avatar_url: string | null; value: number; achieved_at: string }
+
+export interface AchievementDef {
+  ach_id: string;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  hidden: boolean;
+  sort_order: number;
+}
+
 const LEGACY_SESSION_KEY = "obsigama-auth";
 
 export class Backend {
@@ -130,6 +145,8 @@ export class Backend {
   /** bumped by every reconfigure/teardown; an older reconfigure that finishes late must not install its client */
   private generation = 0;
   private caps: ServerCaps = freshCaps();
+  /** what server_info() reported for the current client (null: not asked yet, old server or offline) */
+  private info: { schema: number; features: string[] } | null = null;
   /** changes with the client (server) and with the signed-in user; reads are checked against it after every await */
   readonly epoch = new SessionEpoch();
   private session: Session | null = null;
@@ -206,6 +223,7 @@ export class Backend {
     this.session = null;
     this.username = null;
     this.caps = freshCaps();
+    this.info = null;
   }
 
   /**
@@ -240,14 +258,22 @@ export class Backend {
   /** Learns what the server supports (cheap, one anonymous RPC). An old server just lacks it. */
   private async probeServer(): Promise<void> {
     const client = this.client, gen = this.generation;
-    if (!client || this.caps.v2 !== null) return;
+    if (!client || (this.caps.v2 !== null && this.info !== null)) return;
     try {
       const res: { data: unknown; error: unknown } = await client.rpc("server_info");
       const { data, error } = res;
       if (gen !== this.generation || error) return;
       const schema = Number((data as { schema?: unknown } | null)?.schema ?? 0);
+      const feats = (data as { features?: unknown } | null)?.features;
+      this.info = { schema, features: Array.isArray(feats) ? feats.filter((f): f is string => typeof f === "string") : [] };
       if (schema >= 7 && this.caps.v2 === null) { this.caps.v2 = true; this.emit(); }
+      else if (this.info.features.length) this.emit();
     } catch { /* offline or old server: decided on the first sync */ }
+  }
+
+  /** A feature the server listed in server_info() (e.g. "levels" from the draft migration v8). Unknown = false. */
+  supports(feature: string): boolean {
+    return !!this.info?.features.includes(feature);
   }
 
   /** ingest_batch_v2 is known to work on this server (PlatformAPI then offers batched events to games). */
@@ -421,6 +447,45 @@ export class Backend {
     const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("user_library").select("game_id").eq("user_id", uid).limit(1000));
     if (res.error) throw toError(res.error);
     return ((res.data ?? []) as { game_id: string }[]).map((r) => r.game_id);
+  }
+
+  /** A game's achievement list (public table, read only). */
+  async gameAchievements(gameId: string): Promise<AchievementDef[]> {
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("achievements")
+      .select("ach_id, name, description, icon, hidden, sort_order").eq("game_id", gameId).order("sort_order").limit(500));
+    if (res.error) throw toError(res.error);
+    return (res.data ?? []) as AchievementDef[];
+  }
+
+  /** My unlocked achievements in one game (RLS: only rows the viewer may see). */
+  async myGameAchievements(gameId: string): Promise<{ ach_id: string; unlocked_at: string }[]> {
+    const uid = this.requireUser();
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("user_achievements")
+      .select("ach_id, unlocked_at").eq("user_id", uid).eq("game_id", gameId).limit(500));
+    if (res.error) throw toError(res.error);
+    return (res.data ?? []) as { ach_id: string; unlocked_at: string }[];
+  }
+
+  /** Active leaderboards of a game (public table). */
+  async gameLeaderboards(gameId: string): Promise<LeaderboardDef[]> {
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("leaderboards")
+      .select("lb_id, name, sort").eq("game_id", gameId).eq("retired", false).order("lb_id").limit(50));
+    if (res.error) throw toError(res.error);
+    return (res.data ?? []) as LeaderboardDef[];
+  }
+
+  /** All-time top of one leaderboard (existing get_leaderboard: privacy by can_view, flagged scores left out). */
+  async leaderboard(gameId: string, lbId: string, limit = 100): Promise<LeaderboardRow[]> {
+    return (await this.rpcRead<LeaderboardRow[] | null>("get_leaderboard", { p_game_id: gameId, p_lb_id: lbId, p_limit: limit })) ?? [];
+  }
+
+  /**
+   * Levels of up to 50 players (draft migration v8). Returns null without any request when the server does not list
+   * the "levels" feature, so production (schema 7) never gets a call for a function it does not have.
+   */
+  async levels(ids: string[]): Promise<unknown> {
+    if (!this.supports("levels") || !ids.length) return null;
+    return this.rpcRead<unknown>("get_levels", { p_ids: [...new Set(ids)].slice(0, 50) });
   }
 
   // ---------- writes ----------
