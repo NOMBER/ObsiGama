@@ -2,6 +2,39 @@
 
 Updated after every stage. Newest first.
 
+## Stage IV-A: News & community feed (branch `stage-4-news-community`)
+
+Built on the Stage III branch (2dfec10). Draft PR to `main`; merge order #1 → #2 → #3 → this PR. Production not
+touched; **no migration applied**. Details: `docs/NEWS.md`.
+
+### Done
+
+- News section (nav "News" / «Новости»): new games, updates, patch notes, announcements, reviews; filters All / Game
+  news / Player reviews + Friends only + My library (combinable); keyset pages of 20, "Load more", empty states.
+- Game page: Updates tab (latest published version, history, source; no installed-version comparison, no "Update
+  available"), "Latest news" on About, "Added to the catalog" date, Reviews tab All / Friends.
+- Profile → Reviews (author's visible reviews), Home → Latest news. Review post / edit / delete refresh every view.
+- Owner / developer publishing form (only when the server says `can_publish`), client-side validation that matches
+  the server limits.
+- Draft migration v9 (`supabase/drafts/20261209100000_v9_news_community.sql` + rollback + `supabase/tests/v9_news.sql`),
+  tested on v7 + v8 + v9 and on v7 + v9 in CI / local Postgres only.
+- Fix found by the new tests: per-view `data.stamp` restarted at 0 in a new view, so module-level screen state of
+  one view could match another; the stamp is now a module-wide sequence.
+
+### Requests added (lazy, cached 60 s, none while Online is off)
+
+| Where | v7 (production) | v9 (draft) |
+|---|---|---|
+| News / Home latest news | `reviews` select (RLS) + catalog already cached | `get_feed` |
+| Updates tab / About latest news | none (catalog date only) | `get_game_news` |
+| Profile Reviews, Game Reviews → Friends | `reviews` select (RLS) | same |
+
+### Waiting on the owner / server
+
+- Official news, patch notes and announcements need v9 (`docs/DATABASE_MIGRATIONS.md`, "Pending: v9"); until then the
+  feed and the Updates tab say so.
+- Who may publish: set `games.developer_id` or add `news_editors` rows (SQL, owner only) after v9.
+
 ## Stage III: Game pages, catalog, profiles, levels (branch `stage-3-game-pages-profiles`)
 
 Built on the Stage II branch. Draft PR to `main`; review and merge **after PR #1 and the Stage II PR**. Version stays

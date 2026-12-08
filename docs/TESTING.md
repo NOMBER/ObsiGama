@@ -37,6 +37,13 @@ fresh-install scratch database only, runs `supabase/tests/v8_levels.sql` (curve,
 replayed batch adds no XP, `player_xp` not callable by API roles), rolls back, checks schema 7 is back, and applies
 it again. It is never applied to the upgrade database or any real project.
 
+Draft migration v9 (news & feed): `supabase/tests/v9_news.sql` (61 checks: server-side publish permissions, no
+client writes, dedupe, replay, official-repo check, https only, no future dates, rate limit, retract, RLS on news,
+feed privacy for anon / stranger / friend / author, unlisted games hidden, type / friends / library filters, keyset
+pages of 1, 2 and 3 identical with no duplicates, page cap, review edit / delete / privacy flip seen at once).
+`scripts/test-sql.sh` runs it on v7 + v8 (with rollback to schema 8 and re-apply twice) and on v7 alone (rollback to
+schema 7, and the documented order v9 → v8 → v9 again). Never applied to any real project.
+
 
 | File | Runs on | Checks |
 |---|---|---|
@@ -76,6 +83,8 @@ it again. It is never applied to the upgrade database or any real project.
 | 2.0.0: the real `HubView` in jsdom with a fake backend: navigation ARIA + keyboard, empty library, 520 games (paging, local search, no requests), grid / list, Online off = 0 requests, network error → offline catalog + Retry, untrusted images, A → B switch (no A data, prefs isolated, late A answer not drawn), sign-out from the account menu, Russian, themes, password cleared | `test/hub-view.dom.test.ts` |
 
 | Stage III: XP rules and level curve (same numbers as the SQL test), strict parsing, no `get_levels` call without the feature | `test/levels.test.ts` |
+| Stage IV-A feed model: order and ties as in SQL, filters → kinds, Load more de-duplication, v7 merge paging (every item once, in order), review keyset after a feed cursor, strict parsing of v9 answers (https sources only), latest version never invented | `test/feed-model.test.ts` |
+| Stage IV-A in the real `HubView`: News on v7 (banner, catalog dates + visible reviews, no v9 calls), filters and combinations, 20 per page + Load more without duplicates, no polling, RLS-hidden reviews never shown, A → B switch, Online off = 0 requests (News, Home, Updates), review post / delete reach feed and profile, other profiles' reviews, game Reviews All / Friends, v9 feed args, Updates tab (latest version, no installed comparison), publisher form only with `can_publish` and validation before requests, Home latest news, RU + light + compact | `test/stage4.dom.test.ts` |
 | Stage III in the real `HubView`: game page progress / details / missing data / offline, achievements (hidden masked, loaded once), review privacy note, catalog categories, profile showcase, level pending vs. real, restricted profiles, leaderboards (lazy, friends filter, empty boards) | `test/stage3.dom.test.ts` |
 
 DOM tests run in jsdom (dev dependency only). `obsidian` is replaced in tests by `test/helpers/fake-obsidian.ts`
@@ -86,7 +95,8 @@ the test). `test/helpers/fake-hub.ts` builds a fake plugin with scenario data an
 
 `bash scripts/ui-harness/shoot.sh [out-dir]` bundles the real `HubView` with the fake Obsidian helpers and fake data,
 opens it in headless Chrome and saves PNGs (dark, light, native, Russian, empty, guest, offline, network error,
-600 games, compact 420 px, medium 760 px, …). Needs Chrome and `lucide-static` (icons only for the pictures; set
+600 games, compact 420 px, medium 760 px, …). `STAGE4=1` renders only the Stage IV-A screens (News v9 / v7 /
+filters / light / RU / offline / 420 px, game Updates, publisher form, profile Reviews, Home latest news). Needs Chrome and `lucide-static` (icons only for the pictures; set
 `ICONS_DIR` to its `icons` folder). These are **not** Obsidian screenshots: Obsidian's own CSS variables are stubbed, so the
 Native theme only approximates a real theme. Not part of the build or the plugin ZIP.
 

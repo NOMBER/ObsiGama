@@ -35,7 +35,7 @@ export function expandable(parent: HTMLElement, text: string, cls = "og-prose"):
 
 function sourceLine(parent: HTMLElement, item: { source_kind: FeedItem["source_kind"]; source_url: string | null; author?: string | null }): void {
   const line = parent.createDiv({ cls: "og-feed-source" });
-  setIcon(line.createSpan({ cls: "og-feed-source-icon", attr: { "aria-hidden": "true" } }), item.source_kind === "github_release" ? "github" : "badge-check");
+  setIcon(line.createSpan({ cls: "og-feed-source-icon", attr: { "aria-hidden": "true" } }), item.source_kind === "github_release" ? "tag" : "badge-check");
   const who = item.source_kind === "github_release" ? t("feed.srcRelease")
     : item.source_kind === "developer" ? t("feed.srcDeveloper")
     : item.source_kind === "catalog" ? t("feed.srcCatalog") : t("feed.srcOwner");

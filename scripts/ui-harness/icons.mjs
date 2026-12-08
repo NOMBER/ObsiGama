@@ -5,7 +5,8 @@ const dir = process.argv[2];
 const names = ["home", "library", "store", "users", "bell", "user", "gamepad-2", "log-in", "panel-left-close", "panel-left-open",
   "arrow-left", "refresh-cw", "chevron-down", "play", "power", "download", "star", "eye", "eye-off", "search", "search-x",
   "layout-grid", "list", "info", "alert-triangle", "hard-drive", "clock", "trophy", "cloud-off", "plus", "help-circle",
-  "user-plus", "user-x", "lock", "repeat", "award", "bell-off", "server-off", "wifi-off", "lock", "sparkles", "image", "bar-chart-3", "shield", "medal", "zap", "calendar", "flag", "hourglass", "filter", "tag", "user-check"];
+  "user-plus", "user-x", "lock", "repeat", "award", "bell-off", "server-off", "wifi-off", "lock", "sparkles", "image", "bar-chart-3", "shield", "medal", "zap", "calendar", "flag", "hourglass", "filter", "tag", "user-check",
+  "newspaper", "package", "file-text", "megaphone", "message-square", "badge-check", "check"];
 const out = {};
 for (const n of names) {
   const alias = { home: "house", "help-circle": "circle-help", "alert-triangle": "triangle-alert", "bar-chart-3": "chart-column" }[n] ?? n;

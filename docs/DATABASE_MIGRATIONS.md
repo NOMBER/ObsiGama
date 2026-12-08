@@ -14,6 +14,30 @@ add a new one with a later timestamp. Every file is safe to run more than once.
 | 7 | `20261201100000_stage1_reliability_security.sql` | Stage I (1.2.0), see below **applied** (8 Dec 2026, owner; preflight, verify and row counts passed). **Frozen: never edit.** |
 
 | 8 (draft) | `supabase/drafts/20261208100000_v8_levels.sql` | Levels: `level_of`, `player_xp` (internal), `get_levels`, `server_info()` schema 8 | **PENDING, not applied anywhere.** Not in `supabase/migrations/`. |
+| 9 (draft) | `supabase/drafts/20261209100000_v9_news_community.sql` | News & feed: `game_news`, `news_editors`, `get_feed`, `get_game_news`, `upsert_game_news`, `retract_game_news`, `server_info()` schema 9 | **PENDING, not applied anywhere.** Not in `supabase/migrations/`. |
+
+## Pending: draft migration v9 (news & community feed, Stage IV-A)
+
+Status: **pending owner decision. Not applied to production or any Supabase project.** Runs only on throwaway
+Postgres (`scripts/test-sql.sh`): on v7 + v8 (apply → `supabase/tests/v9_news.sql` → rollback → schema 8 with
+levels is back → apply twice → tests again) and on v7 alone (apply → tests → rollback → schema 7; then v9, v8, v9
+again → schema 9 lists levels + news; roll both back → schema 7).
+
+- **Dependency / order:** needs migration 7 (uses `can_view_reviews`, `reviews_public`). v8 is optional. Apply v8
+  first if both are wanted; if v8 is applied after v9, apply v9 again (v8 replaces `server_info()` and would hide
+  `news`). `server_info()` in v9 lists `levels` only when `get_levels` exists.
+- New: table `game_news` (RLS: published entries of listed games readable; no client writes), `news_editors` and
+  `news_write_log` (no client access), index `reviews_feed_idx`. No existing table, policy or RPC is changed except
+  `server_info()`.
+- Permissions on the server: `can_publish_news(game)` = `games.developer_id` or a `news_editors` row; `anon`
+  cannot call the write RPCs; `news_json` is internal.
+- Dedupe (partial unique indexes), rate limits (20 new / 60 writes per user per 24 h), page size ≤ 50, keyset
+  cursors, privacy per row with `can_view_reviews()`; no fan-out, new games derived from `games.created_at`.
+- Rollback: `supabase/drafts/20261209100000_v9_news_community_rollback.sql` (drops v9 objects including news rows;
+  restores schema 8 or 7). Export `game_news` first if it has real posts.
+- To ship (owner): back up, move the file to `supabase/migrations/` keeping the timestamp (after v8 if v8 ships),
+  apply in a test project, check `server_info()`, then production. Add publishers with SQL, for example
+  `insert into public.news_editors (user_id, game_id) values ('<owner uuid>', null);`.
 
 ## Pending: draft migration v8 (levels, Stage III)
 

@@ -140,6 +140,7 @@ async function renderUserReviews(el: HTMLElement, ctx: HubCtx, p: Profile, quiet
   }
   if (!st.rows.length && quietIfEmpty) return;
   const s = section(el, t("profile.reviews"));
+  s.addClass("og-profile-reviews");
   if (!st.rows.length) { s.createDiv({ cls: "og-muted og-pad", text: p.relation === "self" ? t("profile.noReviewsSelf") : t("profile.noReviews") }); return; }
   const cat = await ctx.data.catalogOrOffline();
   if (!ctx.alive()) return;
