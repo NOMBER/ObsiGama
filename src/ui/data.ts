@@ -12,6 +12,8 @@ import type { OfflineStore } from "../offline-store";
 import { offlineCatalog, type LocalProgress } from "../offline";
 import { RequestCache } from "../request-cache";
 
+let stampSeq = 0;
+
 export const CACHE_MS = 60_000;
 /** the catalog changes rarely; one load per 10 minutes is plenty (Refresh forces a reload) */
 export const CATALOG_MS = 10 * 60_000;
@@ -37,7 +39,9 @@ export class HubData {
   private scopeKey = "";
   /** changes whenever cached data may be stale (refresh, account switch, my review / news changed); screens that
    *  keep loaded pages (the feed) start over when it moved */
-  stamp = 0;
+  /** changes on every scope change / invalidation; unique across views (module-level sequence), so screen state kept
+   *  in module variables never matches a stamp of another view or account */
+  stamp = ++stampSeq;
 
   constructor(private backend: BackendLike, private offline: OfflineLike) {}
 
@@ -49,14 +53,14 @@ export class HubData {
       this.scopeKey = key;
       this.cache.scope(key);
       this.reviewPages = null;
-      this.stamp++;
+      this.stamp = ++stampSeq;
     }
     return key;
   }
 
   invalidate(prefix?: string): void {
     this.cache.invalidate(prefix);
-    if (!prefix) { this.reviewPages = null; this.stamp++; }
+    if (!prefix) { this.reviewPages = null; this.stamp = ++stampSeq; }
   }
 
   private canFetch(): boolean {
@@ -228,13 +232,13 @@ export class HubData {
   /** After my review was posted, edited or deleted: every view that can show reviews is reloaded. */
   reviewsChanged(): void {
     this.reviewPages = null;
-    this.stamp++;
+    this.stamp = ++stampSeq;
     for (const p of ["feed:", "ureviews:", "greviews:", "profile:"]) this.cache.invalidate(p);
   }
 
   /** After a news post was saved or retracted. */
   newsChanged(): void {
-    this.stamp++;
+    this.stamp = ++stampSeq;
     for (const p of ["feed:", "gnews:"]) this.cache.invalidate(p);
   }
 
