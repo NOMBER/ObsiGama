@@ -51,7 +51,7 @@ export function normalizeState(raw: unknown): LocalState {
   if (isObj(raw.statAt)) for (const [k, v] of Object.entries(raw.statAt)) if (finite(v)) s.statAt[k] = v;
   if (isObj(raw.achievements)) for (const [k, v] of Object.entries(raw.achievements)) if (finite(v)) s.achievements[k] = v;
   if (isObj(raw.best)) for (const [k, v] of Object.entries(raw.best)) if (isObj(v) && finite(v.value)) s.best[k] = { value: v.value, at: finite(v.at) ? v.at : 0 };
-  if (Array.isArray(raw.queue)) s.queue = raw.queue.filter((e) => isObj(e) && typeof e.idem === "string" && typeof e.type === "string") as SyncEvent[];
+  if (Array.isArray(raw.queue)) s.queue = raw.queue.filter((e) => isObj(e) && typeof e.idem === "string" && typeof e.type === "string" && isObj(e.payload)) as SyncEvent[];
   s.attempts = finite(raw.attempts) ? raw.attempts : 0;
   s.lastSyncAt = finite(raw.lastSyncAt) ? raw.lastSyncAt : null;
   s.lastError = typeof raw.lastError === "string" ? raw.lastError : null;
@@ -144,9 +144,24 @@ export function mergeAchievementMaps(a: Record<string, number>, b: Record<string
   return out;
 }
 
-/** Full progress snapshot used for backfill when linking (server merges with max/union rules). */
-export function snapshotPayload(s: LocalState): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+/**
+ * Progress snapshot used for backfill when linking (the server merges with max/union rules).
+ * `pending`: sum/count deltas still queued for the same account. They are subtracted from the totals, so the
+ * snapshot carries only progress that no queued event will send (played before the SDK, before 0.2.0, or imported):
+ * max(server, local - pending) + pending never counts a delta twice and never loses one.
+ */
+export function snapshotPayload(s: LocalState, m?: GameManifest, pending: Record<string, number> = {}): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
   const best: Record<string, number> = {};
   for (const [k, v] of Object.entries(s.best)) best[k] = v.value;
-  return { stats: { ...s.stats }, achievements: { ...s.achievements }, best };
+  const stats: Record<string, StatValue> = {};
+  const statAt: Record<string, number> = {};
+  for (const [k, v] of Object.entries(s.stats)) {
+    const def = m ? findStat(m, k) : undefined;
+    if (def && (def.agg === "sum" || def.agg === "count") && finite(v)) stats[k] = Math.max(0, v - (pending[k] ?? 0));
+    else stats[k] = v;
+    if (s.statAt[k] != null) statAt[k] = s.statAt[k];
+  }
+  return Object.keys(statAt).length
+    ? { stats, achievements: { ...s.achievements }, best, statAt }
+    : { stats, achievements: { ...s.achievements }, best };
 }

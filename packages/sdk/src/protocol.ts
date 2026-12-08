@@ -10,29 +10,64 @@ export const PLATFORM_PLUGIN_ID = "obsigama";
 export const PLATFORM_READY_EVENT = "obsigama:ready";
 /** Workspace event OBSIGAMA triggers when it unloads. */
 export const PLATFORM_UNLOAD_EVENT = "obsigama:unload";
-/** Bump only on breaking changes of PlatformAPI. */
+/** Bump only on breaking changes of PlatformAPI. Additions (optional fields, features) keep version 1. */
 export const PROTOCOL_VERSION = 1;
+/** Version of this SDK, sent with every batch so the hub can tell old and new games apart. */
+export const SDK_VERSION = "0.2.0";
+/**
+ * Optional capabilities a hub may list in `PlatformAPI.features`.
+ * - `batched-events`: the server accepts `sessions` roll-ups and `stat` events with `n` (several runs in one event).
+ *   Without it the SDK splits those events into ordinary per-run events with derived idempotency keys.
+ * - `import-consent`: `requestLink({ importLocal: true })` always asks the player, even if the game is already allowed.
+ */
+export const FEATURE_BATCHED_EVENTS = "batched-events";
+export const FEATURE_IMPORT_CONSENT = "import-consent";
 
 export type StatValue = number | string;
 
-export type SyncEvent =
-  | { idem: string; at: number; type: "stat"; payload: { id: string; value: StatValue }; sent?: boolean }
-  | { idem: string; at: number; type: "score"; payload: { lb: string; value: number }; sent?: boolean }
-  | { idem: string; at: number; type: "achievement"; payload: { id: string; unlockedAt: number }; sent?: boolean }
-  | { idem: string; at: number; type: "session"; payload: { durationMs: number }; sent?: boolean }
+/**
+ * Local bookkeeping on a queued event. Never sent to the hub.
+ * - `sent`: handed to the hub at least once. The event is frozen from then on (never merged, never re-keyed),
+ *   because the server may already have applied it.
+ * - `acct`: the account the event belongs to (`PlatformStatus.accountKey`, or the user id with older hubs).
+ *   `null`/missing = not assigned yet; it goes to the next account the player allows (with consent).
+ * - `mode`/`part`/`total`: how a multi-run event went out ("whole" to a hub with `batched-events`,
+ *   "split" into `total` per-run events `idem.0` … `idem.{total-1}`, of which `part` are acknowledged).
+ */
+export interface QueueMeta {
+  sent?: boolean;
+  acct?: string | null;
+  mode?: "whole" | "split";
+  part?: number;
+  total?: number;
+}
+
+export type SyncEvent = (
+  /** `value` is a delta for sum/count stats and a value otherwise. `n` = number of runs merged into this delta (default 1). */
+  | { idem: string; at: number; type: "stat"; payload: { id: string; value: StatValue; n?: number } }
+  | { idem: string; at: number; type: "score"; payload: { lb: string; value: number } }
+  | { idem: string; at: number; type: "achievement"; payload: { id: string; unlockedAt: number } }
+  | { idem: string; at: number; type: "session"; payload: { durationMs: number } }
+  /** Several runs of one client day rolled into one event (only created when the queue is long). */
+  | { idem: string; at: number; type: "sessions"; payload: { count: number; durationMs: number; longestMs: number; day: string } }
   | {
       idem: string;
       at: number;
       type: "snapshot";
       payload: {
+        /** sum/count: the part of the local total NOT covered by queued delta events; other stats: current value */
         stats: Record<string, StatValue>;
         achievements: Record<string, number>;
         best: Record<string, number>;
+        /** client time of each "latest" stat value (newest wins on the server) */
+        statAt?: Record<string, number>;
       };
-      sent?: boolean;
-    };
+    }
+) & QueueMeta;
 
 export type SyncEventType = SyncEvent["type"];
+/** An event as it goes over the wire (no local bookkeeping). */
+export type WireEvent = Omit<SyncEvent, keyof QueueMeta>;
 
 /** Per-event result from the server. accepted/duplicate/rejected/flagged/deferred are final; retry is not. */
 export type EventStatus = "accepted" | "duplicate" | "rejected" | "flagged" | "deferred" | "retry";
@@ -54,7 +89,15 @@ export interface SubmitRequest {
   gameId: string;
   pluginId: string;
   manifestVersion: number;
-  events: Omit<SyncEvent, "sent">[];
+  events: WireEvent[];
+  /** SDK version (0.2.0+; missing = 0.1.x) */
+  sdk?: string;
+  /**
+   * SDK 0.2.0+: the account (PlatformStatus.accountKey, or userId with older hubs) these events belong to. A hub that
+   * knows the field refuses the batch with `signed-out` unless exactly this account is signed in, and sends it with
+   * that account's auth only. Older hubs ignore it (the SDK re-checks the account right before calling submit()).
+   */
+  accountKey?: string;
 }
 
 export type SubmitResponse =
@@ -88,6 +131,11 @@ export interface PlatformStatus {
   userId: string | null;
   /** OBSIGAMA nickname (profiles.username) */
   username: string | null;
+  /**
+   * Server + account identity (hub 1.2.0+). Two servers can never share a key, even for the same user id.
+   * Older hubs omit it; the SDK then falls back to `userId`.
+   */
+  accountKey?: string;
 }
 
 export interface LinkRequest {
@@ -95,6 +143,16 @@ export interface LinkRequest {
   pluginId: string;
   name: string;
   manifest: GameManifest;
+  /**
+   * This device's progress was synced to a different account before. Hubs with `import-consent` then always ask,
+   * and say that local progress will be added to the account that is signed in now.
+   */
+  importLocal?: boolean;
+  /**
+   * SDK 0.2.0+: how many results on this device belong to no account yet. If the player allows the game, they are
+   * added to the account signed in now, so the hub's dialog should say so.
+   */
+  unassigned?: number;
 }
 
 export type LinkResponse = { ok: true; userId: string } | { ok: false; error: PlatformError | "denied"; message?: string };
@@ -103,6 +161,8 @@ export type LinkResponse = { ok: true; userId: string } | { ok: false; error: Pl
 export interface PlatformAPI {
   readonly protocol: number;
   readonly platformName: string;
+  /** Optional capabilities (see FEATURE_*). Missing = none. May change at run time (e.g. after the server is upgraded). */
+  readonly features?: readonly string[];
   getStatus(): PlatformStatus;
   onStatusChange(cb: (s: PlatformStatus) => void): () => void;
   /** Linked for the currently signed-in account? */

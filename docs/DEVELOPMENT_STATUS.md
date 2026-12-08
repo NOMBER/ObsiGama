@@ -1,0 +1,197 @@
+# Development status
+
+Updated after every stage. Newest first.
+
+## Stage I: Reliability & Security (branch `stage-1-reliability-security`)
+
+Target 1.2.0 (hub), SDK 0.2.0, migration 7. Pull Request to `main`, **not merged, no tag, no release**.
+Production database **not touched**.
+
+### Done (audit findings in brackets)
+
+- SDK 0.2.0: no lost sessions/playtime, no double counting with snapshots, bounded queue with roll-ups, `retry`
+  without loops, crash-safe state file, events tagged per account, explicit import dialog [1–7].
+- Hub: invalid or incomplete custom server → built-in server + clear reason in settings and hub (the
+  "Server is not configured" bug) [8]; per-server session keys with 1.1 migration [9]; consent per server + account
+  with 1.1 migration [10]; reconfigure generation guard [11]; safe Play command [12]; trusted images only, none
+  offline [13]; offline library [14]; request cache, notification summary, focus-aware polling, library ids instead of
+  the full profile, paged reviews/friends [15, 21]; reload of settings changed by sync [16].
+- Migration 7 (`20261201100000_stage1_reliability_security.sql`): `ingest_batch_v2` (roll-ups, `n`, per-user lock,
+  size limit, per-event bad-value rejection), `play_sessions.runs`, paging RPCs, `server_info`, avatar trigger,
+  launch-command and icon constraints, explicit grants [17–21].
+- Docs: `AGENTS.md`, `docs/ROADMAP.md`, `DATABASE_MIGRATIONS.md`, `SECURITY.md`, `TESTING.md`, `SUPABASE_BUDGET.md`,
+  `DESIGN_SYSTEM.md` (draft), `CLOUD_SAVES.md` (design); README migration order (it listed only 2 of 6 files),
+  privacy section, `INTEGRATION.md` (SDK 0.2.0), `ARCHITECTURE.md`.
+- Found while testing and fixed: SDK 0.2.0 sent `n` on deltas within one run's cap; an old server would have answered
+  `retry` forever (`test/hub-sdk-compat.test.ts`).
+
+### Owner review fixes (5 Dec 2026, same branch, same PR)
+
+1. **Stale answers after an account/server switch**: `SessionEpoch` (`src/session-epoch.ts`) changes with the client and
+   the signed-in user; every read (notifications, profile, username, library ids, friends, reviews, catalog) is
+   checked after its await and dropped if the session changed. The hub clears the bell on a switch.
+   `test/session-race.test.ts`.
+2. **RequestCache.invalidate()**: per-key generation; a load started before the invalidation never writes back.
+3. **Events and accounts**: a result made while signed out or while another account is signed in is *unassigned*
+   (never put into the previous account's queue, never sent by itself). It is added to an account only explicitly:
+   "Add to @user" (`assignUnassigned()`, settings row) or the hub's consent dialog, which names the account and the
+   count (`LinkRequest.unassigned`; the hub always asks when it is > 0). Offline / hub-less play keeps the linked account.
+4. **Large roll-ups**: `play_sessions.duration_ms` → `bigint` in migration 7; the int4 clamp is gone (24 h per run cap
+   stays). SQL tests above 2147483647 ms.
+5. **CI**: `.github/workflows/ci.yml` (pull requests, pushes to `main` and this branch): build, lint, unit tests,
+   SQL tests and the migration rehearsal on a throwaway Postgres 17 container. Read-only token, no secrets.
+6. **Fallback to the built-in server**: invalid custom fields still allow browsing on the built-in server, but game
+   sync is **paused** (games see "not configured", results stay queued) until the player confirms in the hub banner
+   + dialog. The confirmation is tied to a fingerprint of the fields; editing them pauses again.
+7. **Review privacy** (finding 22): reviews of "friends only" profiles are visible only to the author and accepted
+   friends, unless the author turns on `profiles.reviews_public` (default `false`, hub switch). Enforced in RLS and
+   in `get_game_reviews` / `get_game_reviews_page`, counters included. Put into migration 7 (not applied anywhere).
+8. **Game SDK upgrade plan**: `docs/GAME_SDK_UPGRADE_PLAN.md`. Game repositories untouched.
+9. **Migration procedure**: `supabase/procedures/stage1/` (read-only preflight, row counts, read-only verify, rollback)
+   and `scripts/rehearse-migration.sh` (1–6 with data → preflight → backup → apply → verify → re-apply → rollback →
+   re-apply → restore into a new database), run locally and in CI.
+
+### Owner review t60u: account switch during sync (8 Dec 2026, same branch, same PR)
+
+**Risk confirmed.** `flushOnce()` took A's batch, awaited `persist()`, then called `submit()`; the hub checked only the
+account signed in at that moment, and supabase-js reads the access token per request. If the player switched to B
+during the save (game allowed in both), A's runs went to B. `packages/sdk/test/account-race.test.ts` reproduced it
+(4 failures on the old code: the server received A's events with B's auth), and passes after the fix.
+Fixed in three layers (details: `docs/SECURITY.md`): SDK recheck before `submit()` + optional
+`SubmitRequest.accountKey`; hub refuses a mismatched key; backend pins client/user/token for every RPC of a batch and
+stops after an account, server or client change (also no v2 → v1 fallback with another auth). Protocol stays 1;
+the field is optional both ways. No SQL change. Windows manual test guide: `docs/MANUAL_TEST_WINDOWS.md`.
+
+Tests run on 8 Dec 2026: `npm run check` 23 files / 135 tests; `scripts/test-sql.sh` (smoke 73, stage1 61 × 2,
+rollback 4 = 199); `scripts/rehearse-migration.sh` passed; game copies with the new SDK: HELLVAULT 15/15,
+Mini Old Games 84/84 + 6 integration suites (nothing pushed).
+
+### Owner review t62u: sign-out and account switching UI (8 Dec 2026, same branch, same PR)
+
+**Migration 7 is applied in production (owner, 8 Dec 2026) and frozen**; nothing here touches SQL or Supabase.
+Problem found in manual testing: no obvious way to sign out, so a second account could not be used. Done:
+- Header: the nickname is now an account menu (chevron): My profile, Switch account (sign out, then the sign-in form),
+  **Sign out**. One path: `backend.signOut()` (`src/views/hub-view.ts` → `openAccountMenu`/`signOutThen`).
+- `backend.signOut()` fixed: it used supabase-js's default global scope, which stops at a network error and leaves the
+  session saved, so an offline sign-out came back after a restart. Now `scope: "local"` (this device only), the saved
+  session is removed whatever the network says, and a fresh client is built if supabase-js reported an error.
+- The sign-in form lives in `src/auth-form.ts`: email, nickname, password and messages are wiped on every account
+  change (sign-out, A → B), the password also when the form is left and after every sign-up, everything when the hub
+  closes. After an account change the hub leaves account pages (library, friends, own profile) for the catalog;
+  notifications, cache and review pages were already dropped per account.
+- **Sign-up decision:** creating an account never leaves another account signed in. `backend.signUp()` signs the active
+  account out first (same `signOut()`), then signs up. With email confirmation (no session returned) the hub is plainly
+  signed out and shows "confirm your email, you are not signed in yet"; the form returns to Sign in with the email
+  kept and no password. A registered address (user without identities) is reported as such, not as "email sent". If
+  the sign-up fails (e.g. the nickname is taken) the player stays signed out. The form is only reachable when signed
+  out, so the UI never triggers the sign-out by surprise.
+- Games: sign-out deletes nothing (saves, achievements, SDK queue). Results made while signed out wait as unassigned;
+  A's unsent results stay A's (SDK isolation from t59u/t60u unchanged).
+Tests run on 8 Dec 2026: `npm run check` 26 files / 157 tests (new: `test/sign-out.test.ts` 9, real supabase-js against a
+fake Supabase API; `test/auth-form.test.ts` 11; `packages/sdk/test/sign-out-cycle.test.ts` 2); `scripts/test-sql.sh` 199
+checks (SQL unchanged). Not run: the menu itself in Obsidian (no desktop here); manual steps: `docs/MANUAL_TEST_WINDOWS.md`.
+
+### Tests actually run (5 Dec 2026, Node 24, Postgres 17 scratch cluster, Supabase stub; and in CI)
+
+- `npm run check` (build + lint + unit tests): passed. 21 test files, 120 tests (baseline: 10 files, 55 tests).
+- `scripts/test-sql.sh`: passed. Fresh install 1→7 + `smoke.sql` (73) + `stage1.sql` (61); upgrade path 1→6 with
+  smoke data, then 7, then `stage1.sql` (61); rollback test (4).
+- `scripts/rehearse-migration.sh`: passed (300 players, 1,011 sessions incl. values near the int4 limit, 150 reviews;
+  no table lost rows, play time sums unchanged, restored backup = pre-migration state).
+- GitHub Actions CI on the PR: both jobs green (see the PR checks).
+- Game compatibility (copies of HELLVAULT and Mini Old Games in a scratch folder, SDK 0.2.0 dropped in, nothing
+  pushed): both build; HELLVAULT 15/15 and Mini Old Games 84 unit tests + 6 integration suites pass after the
+  test-only edits described in `INTEGRATION.md` (file list includes `.bak`; snapshot totals exclude pending deltas).
+  Without the edits: HELLVAULT 14/15 and Mini Old Games suite `test15.js` fail on exactly those assertions.
+  Re-run on 5 Dec 2026 with the final SDK (unassigned results): HELLVAULT 15/15, Mini Old Games 84/84 + all suites.
+  This check found that SDK timers threw without `window` (Node tests) and could skip a save; fixed.
+- Not run: anything against real Supabase (by rule), Obsidian itself (no desktop here; manual checklist in
+  `docs/TESTING.md`), iOS/Android.
+
+### Open problems / follow-ups
+
+- Manual test in Obsidian is still needed (settings UI on 1.8.7 and 1.13+, offline view, consent dialog).
+- Games still vendor SDK 0.1.0/0.1.1; they get the sync fixes only after copying SDK 0.2.0
+  (`docs/GAME_SDK_UPGRADE_PLAN.md`, separate PRs).
+- SecretStorage for the session (needs `minAppVersion` ≥ 1.11.4 or a guarded path) – documented, not done.
+- `ingest_log` / `scores` retention (`docs/SUPABASE_BUDGET.md`) – needs approval.
+- `hub-view.ts` is ~1,000 lines; split it at the start of Stage II.
+
+### Owner actions
+
+0. (8 Dec) Migration 7 is applied in production; done. 1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`, Windows: `docs/MANUAL_TEST_WINDOWS.md`), against the built-in server **before**
+migration 7 (tests the fallback paths) and after it. 3. Back up production (`docs/DATABASE_MIGRATIONS.md`, Free plan
+has no automatic backups). 4. (done) `01_preflight.sql` → migration 7 → `03_verify.sql` (+ `row_counts.sql` before/after).
+5. Optionally insert `server_config.public_url`. 6. Approve merge and the 1.2.0 tag/release.
+7. Later: game SDK upgrades per `docs/GAME_SDK_UPGRADE_PLAN.md`.
+
+### Next agent continues
+
+Stage II (redesign + full offline library) from `docs/ROADMAP.md`, starting by splitting `src/views/hub-view.ts`,
+after the owner has merged this PR. If review comments arrive first, fix them on `stage-1-reliability-security`.
+
+## Baseline (before Stage I)
+
+- Base commit: `d1ddf99` (release 1.1.0, 25 Nov 2026), branch `main`.
+- Environment: Node 24.22.1, npm ci from the lockfile, Postgres 17.12 (local scratch cluster, not Supabase).
+- `npm run build`: passed (typecheck of hub, SDK and examples; esbuild production bundle identical to the committed `main.js`).
+- `npm run lint`: passed, 0 problems (eslint-plugin-obsidianmd recommended).
+- `npm test`: passed, 10 files, 55 tests.
+- `npm run check`: passed.
+- `scripts/test-sql.sh` (migrations 1–6 on the Supabase stub + `supabase/tests/smoke.sql`): passed, 73 checks.
+
+## Audit findings (1 Dec 2026)
+
+Severity: **H** data loss / security, **M** wrong behaviour, **L** hygiene.
+
+### Sync (SDK 0.1.x, `packages/sdk/src/queue.ts`, `client.ts`)
+
+1. **H** `replaceWithSnapshot()` drops every unsent event the snapshot "covers", but a snapshot has no sessions:
+   unsent `session` events (runs, playtime) are lost whenever a snapshot is queued (first link, toggle on, import,
+   queue overflow). Reproduced in `packages/sdk/test/stage1-sync.test.ts`.
+2. **H** The snapshot goes in front of sent-but-unacknowledged events. If the first request was lost, the server
+   applies `max(total, local total)` and then the resent delta again: double counting.
+3. **H** `sum`/`count` totals in a snapshot are merged with `max()`. Unsent deltas replaced by the snapshot are lost
+   when the account already has a larger total from another device.
+4. **H** Queue overflow (2,000) drops the oldest events, sessions included, and "repairs" it with a snapshot (see 1).
+   With "Online / sync" off for a long time the queue overflows by design.
+5. **M** Events are not tied to an account: after switching ObsiGama accounts, events queued for account A are sent to
+   account B after B's consent. Runs played while the game's toggle was off are never counted as sessions.
+6. **M** A `retry` result would loop `flush()` forever (`again` is set whenever results are non-empty).
+7. **M** The state file is written in place; a crash during the write leaves invalid JSON and the SDK starts empty.
+
+### Hub (`src/`)
+
+8. **M** "Server is not configured": `serverOf()` uses the custom server whenever both fields are non-empty, and
+   `configured()` then rejects it (not https, short key, secret key). No fallback, unclear message. Reported by the owner.
+9. **M** One session key (`obsigama-auth`) for every server: switching servers reuses the other server's session.
+10. **M** `linkedGames` is keyed by game only; linking under account B silently replaces A's consent.
+11. **M** `reconfigure()` has no generation guard: a slow `getSession()` from the previous client can overwrite the
+    new state. Notifications can apply after an account switch.
+12. **M** `resolveLaunchCommand()` falls back to the plugin's *first* command; `launch_command` from the catalog is not
+    checked against `plugin_id` when it contains a colon.
+13. **M** Images: any `avatar_url`/`icon_url` host is loaded (the DB check only looks for the path substring), so a
+    crafted avatar URL makes every viewer's client contact a third-party host. Images are not blocked by the
+    Online / sync switch if the view stays open.
+14. **M** Offline (switch off) shows only "ObsiGama is offline": no library, no launching, no cache.
+15. **L** Each render refreshes notifications (2 RPCs) and the catalog loads the full profile only to know which
+    games are owned. Polling every 3 minutes regardless of focus/visibility. No in-flight dedupe.
+16. **L** `data.json` changed by Obsidian Sync while the plugin runs is not reloaded (`onExternalSettingsChange`).
+
+### Database (`supabase/migrations/`)
+
+17. **M** `profiles.avatar_url` check accepts any host (`position(...) > 0`).
+18. **M** `games.launch_command` has no constraint tying it to `plugin_id`.
+19. **L** Functions created after migration 1 rely on Supabase default privileges; `upsert_review`/`delete_review` are
+    executable by `anon` (harmless: they require `auth.uid()`), but new functions must revoke explicitly.
+20. **L** `ingest_batch` has no per-user serialisation; two parallel batches can both pass the rate limit.
+21. **L** Growing lists without pagination: reviews (fixed 50), friends (all), notifications (fixed 40).
+22. **Info** `get_game_reviews` shows reviews of friends-only profiles (username + avatar) to everyone. Reviews are
+    public statements, so this was kept; listed for the owner's decision.
+23. **Info** Offline results are client-reported. Server checks (bounds, per-event caps, rate limits, dedupe) raise
+    plausibility; they cannot prove a result is genuine.
+
+What was verified as fine: RLS is enabled on every table; progress tables are written only by SECURITY DEFINER
+functions with `search_path = ''`; internal helpers are revoked from API roles; storage policies keep avatars in the
+user's own folder; buckets are WebP-only with size limits; the publishable key is the only key in the client and
+secret keys are refused.

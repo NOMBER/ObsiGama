@@ -1,12 +1,15 @@
 import { App, Notice, PluginSettingTab, Setting, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SUPABASE_URL, PLATFORM_NAME } from "./brand";
-import { isSecretKey } from "./server";
+import { serverOf, syncPaused } from "./server";
 import type SPlugin from "./main";
 
 export interface LinkedGame {
   userId: string;
   name: string;
   linkedAt: number;
+  /** 1.2.0+: server + account (missing in 1.1 records) */
+  accountKey?: string;
+  gameId?: string;
 }
 
 export interface SSettings {
@@ -19,6 +22,11 @@ export interface SSettings {
   useRequestUrl: boolean;
   /** games the player allowed to sync, per account */
   linkedGames: Record<string, LinkedGame>;
+  /**
+   * fallbackFingerprint() of invalid custom server fields for which the player confirmed "sync to the built-in
+   * server". Empty = not confirmed: sync stays paused (see syncPaused()).
+   */
+  fallbackConfirmed: string;
 }
 
 export const DEFAULT_SETTINGS: SSettings = {
@@ -27,6 +35,7 @@ export const DEFAULT_SETTINGS: SSettings = {
   supabaseAnonKey: "",
   useRequestUrl: false,
   linkedGames: {},
+  fallbackConfirmed: "",
 };
 
 export function normalizeSettings(raw: unknown): SSettings {
@@ -37,6 +46,7 @@ export function normalizeSettings(raw: unknown): SSettings {
     supabaseAnonKey: typeof r.supabaseAnonKey === "string" ? r.supabaseAnonKey.trim() : "",
     useRequestUrl: r.useRequestUrl === true,
     linkedGames: r.linkedGames && typeof r.linkedGames === "object" ? { ...r.linkedGames } : {},
+    fallbackConfirmed: typeof r.fallbackConfirmed === "string" ? r.fallbackConfirmed : "",
   };
 }
 
@@ -63,6 +73,10 @@ export class SSettingTab extends PluginSettingTab {
           {
             name: "Official server",
             desc: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.`,
+          },
+          {
+            name: "Server in use",
+            desc: serverLine(p.settings),
           },
           {
             name: "Supabase project URL",
@@ -96,10 +110,10 @@ export class SSettingTab extends PluginSettingTab {
         type: "list",
         heading: "Connected games",
         emptyState: `No game has connected yet. Turn on "Connect to ${PLATFORM_NAME}" in a game's settings.`,
-        items: games.map(([id, g]) => ({
-          name: g.name || id,
-          desc: `Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`,
-          action: () => { p.api.unlink(id); this.refresh(); },
+        items: games.map(([key, g]) => ({
+          name: g.name || g.gameId || key,
+          desc: `Allowed ${new Date(g.linkedAt).toLocaleDateString()}${isOtherAccount(g, st) ? " (for another account or server)" : ""}`,
+          action: () => { p.api.unlinkKey(key); this.refresh(); },
         })),
       },
     ];
@@ -133,12 +147,11 @@ export class SSettingTab extends PluginSettingTab {
 
   private async applyServer(): Promise<void> {
     const p = this.plugin;
-    if (isSecretKey(p.settings.supabaseAnonKey)) {
-      new Notice("That looks like a secret key. Use the publishable key.");
-      return;
-    }
+    const srv = serverOf(p.settings);
     await p.saveSettings(true);
-    new Notice(`${PLATFORM_NAME}: server settings applied`);
+    // incomplete or invalid custom fields never leave the hub without a server: the built-in one is used meanwhile
+    new Notice(srv.problem ? `${PLATFORM_NAME}: ${srv.problem}` : `${PLATFORM_NAME}: connected to ${srv.custom ? "your server" : "the official server"}`, srv.problem ? 10000 : 4000);
+    this.refresh();
   }
 
   private async onAccount(): Promise<void> {
@@ -166,6 +179,7 @@ export class SSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName("Advanced: custom server").setHeading();
     containerEl.createEl("p", { cls: "setting-item-description", text: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.` });
+    new Setting(containerEl).setName("Server in use").setDesc(serverLine(p.settings));
     new Setting(containerEl)
       .setName("Supabase project URL")
       .setDesc("Project Settings → API → Project URL.")
@@ -195,11 +209,26 @@ export class SSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Connected games").setHeading();
     const games = Object.entries(p.settings.linkedGames);
     if (!games.length) containerEl.createEl("p", { cls: "setting-item-description", text: "No game has connected yet. Turn on \"Connect to " + PLATFORM_NAME + "\" in a game's settings." });
-    for (const [id, g] of games) {
+    for (const [key, g] of games) {
       new Setting(containerEl)
-        .setName(g.name || id)
-        .setDesc(`Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`)
-        .addButton((b) => b.setButtonText("Disconnect").onClick(() => { p.api.unlink(id); this.refresh(); }));
+        .setName(g.name || g.gameId || key)
+        .setDesc(`Allowed ${new Date(g.linkedAt).toLocaleDateString()}${isOtherAccount(g, st) ? " (for another account or server)" : ""}`)
+        .addButton((b) => b.setButtonText("Disconnect").onClick(() => { p.api.unlinkKey(key); this.refresh(); }));
     }
   }
+}
+
+/** One line for settings: which server is used, and why the custom fields are ignored if they are. */
+export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string; fallbackConfirmed?: string }): string {
+  const srv = serverOf(s);
+  if (srv.custom) return `Your server: ${srv.url}`;
+  if (srv.problem) {
+    const sync = syncPaused(s) ? "Game sync is paused until you fix them or confirm the built-in server in the hub." : "Game sync uses the official server (confirmed).";
+    return `Official server for browsing (${srv.problem.replace(/ Using the built-in .*$/, "")} Fix the fields or clear both, then press Apply.) ${sync}`;
+  }
+  return `Official ${PLATFORM_NAME} server`;
+}
+
+function isOtherAccount(g: LinkedGame, st: { userId: string | null; accountKey: string | null }): boolean {
+  return g.accountKey ? g.accountKey !== st.accountKey : g.userId !== st.userId;
 }
