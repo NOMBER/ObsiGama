@@ -45,12 +45,17 @@ jobs:
         run: npm test
 
       - name: Prepare test build (only the 3 plugin files)
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           mkdir artifact
           cp main.js manifest.json styles.css artifact/
           ls -A artifact | tee artifact-list.txt
           test "$(ls -A artifact | wc -l)" -eq 3
-          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          # pull_request runs build GitHub's merge commit; name the artifact after the PR head commit instead
+          sha="$GITHUB_SHA"
+          if [ -n "$PR_HEAD_SHA" ]; then sha="$PR_HEAD_SHA"; fi
+          echo "short=${sha::7}" >> "$GITHUB_ENV"
 
       - name: Upload test build artifact
         uses: actions/upload-artifact@v7
