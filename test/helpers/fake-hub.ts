@@ -36,6 +36,8 @@ export interface Scenario {
   levels?: Record<string, number> | null;
   reviewsPublic?: boolean;
   leaderboards?: Record<string, { lb_id: string; name: string | null; sort: "asc" | "desc" }[]>;
+  /** stat names from the games' manifests: game id → stat id → name */
+  statNames?: Record<string, Record<string, string>>;
   /** visible reviews as the server's RLS would return them to this viewer (tests decide what is visible) */
   reviews?: ReviewItem[];
   /** per-viewer visibility override: (viewerId, review) => visible; default all */
@@ -113,6 +115,7 @@ export function makeFakePlugin(sc: Scenario) {
       if (i >= 0) list[i] = row; else list.push(row);
     }),
     deleteReview: (gameId: string) => call("deleteReview:" + gameId, () => { sc.reviews = (sc.reviews ?? []).filter((r) => !(r.user_id === user?.id && r.game_id === gameId)); }),
+    statNames: (ids: string[]) => call("statNames", () => Object.entries(sc.statNames ?? {}).filter(([g]) => ids.includes(g)).flatMap(([g, m]) => Object.entries(m).map(([stat_id, name]) => ({ game_id: g, stat_id, name })))),
     gameAchievements: (id: string) => call("ach:" + id, () => sc.achievements?.[id] ?? []),
     myGameAchievements: (id: string) => call("myAch:" + id, () => sc.myAchievements?.[id] ?? []),
     levels: (ids: string[]) => sc.levels ? call("levels", () => ids.filter((i) => sc.levels![i] !== undefined).map((i) => ({ id: i, xp: sc.levels![i], level: 0 }))) : Promise.resolve(null),
