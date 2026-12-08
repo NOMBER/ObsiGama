@@ -92,6 +92,12 @@ export interface SubmitRequest {
   events: WireEvent[];
   /** SDK version (0.2.0+; missing = 0.1.x) */
   sdk?: string;
+  /**
+   * SDK 0.2.0+: the account (PlatformStatus.accountKey, or userId with older hubs) these events belong to. A hub that
+   * knows the field refuses the batch with `signed-out` unless exactly this account is signed in, and sends it with
+   * that account's auth only. Older hubs ignore it (the SDK re-checks the account right before calling submit()).
+   */
+  accountKey?: string;
 }
 
 export type SubmitResponse =

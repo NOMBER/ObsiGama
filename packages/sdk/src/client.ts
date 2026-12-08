@@ -383,11 +383,18 @@ export class SClient {
     this.busy = true;
     this.notifyStatus();
     await this.persist(); // crash-safe: the batch is marked "sent" on disk before it leaves
+    // The save above is async: the player may have switched account or server meanwhile. The batch belongs to `key`
+    // only; if that is no longer the account signed in (and allowed), it waits (same idem keys) for that account.
+    if (!this.stillSendable(api, key)) {
+      this.busy = false;
+      return;
+    }
     let resp;
     try {
       resp = await api.submit({
         gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, manifestVersion: this.manifest.manifestVersion,
         events: batch, sdk: SDK_VERSION,
+        accountKey: key, // hubs that know it refuse the batch unless this account is the one signed in, and pin its auth
       });
     } catch (e) {
       resp = { ok: false as const, error: "network" as const, message: String((e as Error)?.message ?? e) };
@@ -399,11 +406,14 @@ export class SClient {
       this.state.attempts = 0;
       this.state.lastError = null;
       this.state.lastSyncAt = this.now();
-      this.state.server = { ...resp.stats };
+      // results are matched by idem, so they always land on this batch's events; account-wide values and platform
+      // badges are shown only if that account is still the one signed in
+      const sameStill = this.stillSendable(api, key);
+      if (sameStill) this.state.server = { ...resp.stats };
       for (const id of resp.unlocked) {
         if (applyAchievement(this.state, this.manifest, id, this.now())) this.emit("achievement", { id, source: "server" });
       }
-      for (const b of resp.badges ?? []) this.emit("badge", b);
+      if (sameStill) for (const b of resp.badges ?? []) this.emit("badge", b);
       if (rejected.length) this.log("[OBSIGAMA SDK] rejected by server:", rejected);
       this.clearRetry();
       await this.persist();
@@ -419,12 +429,21 @@ export class SClient {
     }
     // failure: keep everything queued (sent events keep their keys)
     this.state.lastError = resp.message ?? resp.error;
-    if (resp.error === "not-linked") this.state.linkedUserId = null;
+    // "not-linked" counts only if it is about the account this batch was for (not an account that took over meanwhile)
+    if (resp.error === "not-linked" && this.stillSendable(api, key, false)) this.state.linkedUserId = null;
     if (resp.error === "network" || resp.error === "server" || resp.error === "rate-limited") {
       this.state.attempts++;
       this.scheduleRetry(resp.retryAfterMs ?? backoffMs(this.state.attempts));
     }
     await this.persist();
+  }
+
+  /** The account signed in (and, unless `checkLink` is false, allowed for this game) is still `key`. */
+  private stillSendable(api: PlatformAPI, key: string, checkLink = true): boolean {
+    const now = safe(() => api.getStatus());
+    if (!now || !now.enabled || !now.configured || !now.signedIn || !now.userId) return false;
+    if (accountKeyOf(now) !== key) return false;
+    return !checkLink || safeBool(() => api.isLinked(this.manifest.gameId));
   }
 
   /** Older hubs identify accounts by user id, 1.2.0+ by server + user id: upgrade stored ids in place. */
