@@ -78,7 +78,7 @@ the test). `test/helpers/fake-hub.ts` builds a fake plugin with scenario data an
 `bash scripts/ui-harness/shoot.sh [out-dir]` bundles the real `HubView` with the fake Obsidian helpers and fake data,
 opens it in headless Chrome and saves PNGs (dark, light, native, Russian, empty, guest, offline, network error,
 600 games, compact 420 px, medium 760 px, …). Needs Chrome and `lucide-static` (icons only for the pictures; set
-`OG_LUCIDE` to its folder). These are **not** Obsidian screenshots: Obsidian's own CSS variables are stubbed, so the
+`ICONS_DIR` to its `icons` folder). These are **not** Obsidian screenshots: Obsidian's own CSS variables are stubbed, so the
 Native theme only approximates a real theme. Not part of the build or the plugin ZIP.
 
 ## Manual test in Obsidian (owner, before a release)
