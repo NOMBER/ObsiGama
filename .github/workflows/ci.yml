@@ -44,6 +44,22 @@ jobs:
       - name: Tests (hub + SDK)
         run: npm test
 
+      - name: Prepare test build (only the 3 plugin files)
+        run: |
+          mkdir artifact
+          cp main.js manifest.json styles.css artifact/
+          ls -A artifact | tee artifact-list.txt
+          test "$(ls -A artifact | wc -l)" -eq 3
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Upload test build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: obsigama-test-build-${{ env.short }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 90
+
   sql:
     name: SQL tests + migration rehearsal (local Postgres 17)
     runs-on: ubuntu-latest
