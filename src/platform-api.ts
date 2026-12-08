@@ -4,6 +4,7 @@ import {
   FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, PROTOCOL_VERSION, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
   type SubmitRequest, type SubmitResponse,
 } from "@obsigama/sdk";
+import { t } from "./i18n";
 import { PLATFORM_NAME } from "./brand";
 import type SPlugin from "./main";
 import { OfflineError } from "./net";
@@ -190,26 +191,26 @@ class ConsentModal extends Modal {
   }
   onOpen(): void {
     const { contentEl } = this;
-    this.setTitle(`Connect ${this.gameName} to ${PLATFORM_NAME}?`);
-    const who = `your ${PLATFORM_NAME} account${this.username ? ` @${this.username}` : ""}`;
+    this.setTitle(t("modal.cTitle", { game: this.gameName, brand: PLATFORM_NAME }));
+    const who = this.username ? t("modal.cWhoUser", { brand: PLATFORM_NAME, name: this.username }) : t("modal.cWho", { brand: PLATFORM_NAME });
     contentEl.createEl("p", {
-      text: `${this.gameName} will send your stats, best scores and achievements to ${who} after each run, including progress you made before. It never gets your password or login token. You can disconnect it any time in ${PLATFORM_NAME} settings.`,
+      text: t("modal.cBody", { game: this.gameName, who, brand: PLATFORM_NAME }),
     });
     if (this.importLocal) {
       contentEl.createEl("p", {
         cls: "mod-warning",
-        text: `The progress saved in this vault was synced to another account before. If you allow, it will also be added to ${who}. Choose "Not now" to keep it only on the other account.`,
+        text: t("modal.cImport", { who }),
       });
     }
     if (this.unassigned > 0) {
       contentEl.createEl("p", {
         cls: "mod-warning",
-        text: `${this.unassigned} result(s) recorded in this vault belong to no account yet (played while sync was off, while signed out, or while another account was signed in). If you allow, they will be added to ${who}. Choose "Not now" to keep them only on this device.`,
+        text: t("modal.cUnassigned", { n: this.unassigned, who }),
       });
     }
     new Setting(contentEl)
-      .addButton((b) => b.setButtonText("Not now").onClick(() => this.finish(false)))
-      .addButton((b) => b.setButtonText("Allow").setCta().onClick(() => this.finish(true)));
+      .addButton((b) => b.setButtonText(t("modal.notNow")).onClick(() => this.finish(false)))
+      .addButton((b) => b.setButtonText(t("modal.allow")).setCta().onClick(() => this.finish(true)));
   }
   private finish(v: boolean): void {
     this.decided = true;
