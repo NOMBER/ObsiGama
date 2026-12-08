@@ -1,5 +1,5 @@
 // OBSIGAMA hub: catalog, library, friends, profiles. Plain DOM in one ItemView, no framework.
-import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import { fmtDate, fromNow } from "./time";
 import logoEmblem from "../assets/logo-emblem.webp";
 import iconMiniOldGames from "../assets/games/mini-old-games.webp";
@@ -7,6 +7,8 @@ import iconHellvault from "../assets/games/hellvault.webp";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame, FriendRow, GameReviews, NoticeRow, Profile, ReviewCursor } from "../backend";
 import { noticeText } from "../notice-text";
+import { AuthForm, confirmEmailText } from "../auth-form";
+import { accountMenu, SIGNED_OUT_NOTICE, tabAfterAccountChange } from "../account-menu";
 import { trustedImageUrl } from "../image-trust";
 import { RequestCache } from "../request-cache";
 import { isStale } from "../session-epoch";
@@ -44,12 +46,8 @@ export class HubView extends ItemView {
   private notices: NoticeRow[] = [];
   private unread = 0;
   private bellOpen = false;
-  private authMode: "signin" | "signup" = "signin";
-  private authEmail = "";
-  private authPassword = "";
-  private authUsername = "";
-  private authMsg = "";
-  private authOk = false;
+  /** the sign-in / create-account form; wiped on every account change and when the hub closes */
+  private form = new AuthForm();
 
   constructor(leaf: WorkspaceLeaf, private plugin: SPlugin) {
     super(leaf);
@@ -66,7 +64,12 @@ export class HubView extends ItemView {
       if (key === this.lastAuthKey) return;
       this.lastAuthKey = key;
       this.scopeCache();
-      // nothing of the previous account stays on screen
+      // nothing of the previous account stays on screen or in the form (a typed password included)
+      if (this.form.sync(s.accountKey)) {
+        this.tab = tabAfterAccountChange(this.tab, s.signedIn);
+        this.profileName = null;
+        if (this.tab !== "game") this.gameId = null;
+      }
       this.noticesAt = 0;
       this.notices = [];
       this.unread = 0;
@@ -89,6 +92,7 @@ export class HubView extends ItemView {
     this.registerDomEvent(window, "focus", () => {
       if (this.isVisible() && Date.now() - this.noticesAt > NOTICE_MIN_GAP_MS) void this.refreshNotifications();
     });
+    this.form.sync(this.plugin.backend.status().accountKey);
     this.scopeCache();
     await this.plugin.offline.load();
     await this.render();
@@ -96,9 +100,11 @@ export class HubView extends ItemView {
 
   async onClose(): Promise<void> {
     this.unsub?.();
+    this.form.reset();
   }
 
   show(tab: Tab, profileName: string | null = null, gameId: string | null = null): void {
+    if (this.tab === "auth" && tab !== "auth") this.form.clearSecret(); // leaving the form: the password does not wait there
     this.tab = tab;
     this.profileName = profileName;
     this.gameId = tab === "game" ? gameId : null;
@@ -206,11 +212,48 @@ export class HubView extends ItemView {
     };
     if (signedIn) {
       this.renderBell(actions);
-      const b = actions.createEl("button", { text: username ? "@" + username : "Profile", cls: this.tab === "profile" && !this.profileName ? "is-active" : "" });
-      b.onclick = () => this.show("profile");
+      const b = actions.createEl("button", {
+        cls: "s-account-btn" + (this.tab === "profile" && !this.profileName ? " is-active" : ""),
+        attr: { "aria-label": "Account menu", title: "Account: profile, switch account, sign out", "aria-haspopup": "menu" },
+      });
+      b.createSpan({ text: username ? "@" + username : "Account" });
+      setIcon(b.createSpan({ cls: "s-account-caret" }), "chevron-down");
+      b.onclick = (ev) => { ev.stopPropagation(); this.openAccountMenu(ev); };
     } else {
       actions.createEl("button", { text: "Sign in", cls: "mod-cta" }).onclick = () => this.show("auth");
     }
+  }
+
+  // ---------- account menu ----------
+  private openAccountMenu(ev: MouseEvent): void {
+    this.bellOpen = false;
+    this.drawBellMenu();
+    const menu = new Menu();
+    for (const it of accountMenu(this.plugin.backend.status().username)) {
+      if (it.separatorBefore) menu.addSeparator();
+      menu.addItem((mi) => {
+        mi.setTitle(it.title);
+        if (it.icon) mi.setIcon(it.icon);
+        if (it.disabled) mi.setDisabled(true);
+        if (it.warning) mi.setWarning(true);
+        if (it.id === "profile") mi.onClick(() => this.show("profile"));
+        if (it.id === "switch") mi.onClick(() => void this.signOutThen(true));
+        if (it.id === "sign-out") mi.onClick(() => void this.signOutThen(false));
+      });
+    }
+    menu.showAtMouseEvent(ev);
+  }
+
+  /** The one sign-out path of the hub: backend.signOut(); the status change it emits clears the screen and the form. */
+  private async signOutThen(openSignIn: boolean): Promise<void> {
+    try {
+      await this.plugin.backend.signOut();
+    } catch (e) {
+      new Notice(`Could not sign out: ${(e as Error)?.message ?? e}`);
+      return;
+    }
+    if (openSignIn) this.show("auth");
+    else new Notice(SIGNED_OUT_NOTICE, 8000);
   }
 
   // ---------- notifications ----------
@@ -309,62 +352,70 @@ export class HubView extends ItemView {
 
   // ---------- auth ----------
   private renderAuth(body: HTMLElement): void {
+    const f = this.form;
     const box = body.createDiv({ cls: "s-card s-auth" });
     box.createEl("h3", { text: `Your ${PLATFORM_NAME} account` });
+    if (f.pendingConfirm) {
+      // a sign-up that needs email confirmation: say plainly that nobody is signed in yet
+      const note = box.createDiv({ cls: "s-warn" });
+      note.createSpan({ text: confirmEmailText(f.pendingConfirm) });
+    }
     const modes = box.createDiv({ cls: "s-nav" });
     const form = box.createDiv();
     const draw = () => {
       modes.empty();
       for (const [m, label] of [["signin", "Sign in"], ["signup", "Create account"]] as const) {
-        const b = modes.createEl("button", { text: label, cls: this.authMode === m ? "is-active" : "" });
-        b.onclick = () => { this.authMode = m; this.authMsg = ""; this.authOk = false; draw(); };
+        const b = modes.createEl("button", { text: label, cls: f.mode === m ? "is-active" : "" });
+        b.onclick = () => { f.setMode(m); draw(); };
       }
       form.empty();
-      const email = form.createEl("input", { type: "email", placeholder: "Email", cls: "s-input" });
-      email.value = this.authEmail;
-      email.oninput = () => { this.authEmail = email.value; };
-      const user = this.authMode === "signup"
-        ? form.createEl("input", { type: "text", placeholder: "Nickname (3–20: letters, digits, _)", cls: "s-input" })
+      const email = form.createEl("input", { type: "email", placeholder: "Email", cls: "s-input", attr: { autocomplete: "username" } });
+      email.value = f.email;
+      email.oninput = () => { f.email = email.value; };
+      const user = f.mode === "signup"
+        ? form.createEl("input", { type: "text", placeholder: "Nickname (3–20: letters, digits, _)", cls: "s-input", attr: { autocomplete: "off" } })
         : null;
       if (user) {
-        user.value = this.authUsername;
-        user.oninput = () => { this.authUsername = user.value; };
+        user.value = f.username;
+        user.oninput = () => { f.username = user.value; };
       }
-      const pass = form.createEl("input", { type: "password", placeholder: "Password (min 6)", cls: "s-input" });
-      pass.value = this.authPassword;
-      pass.oninput = () => { this.authPassword = pass.value; };
-      const msg = form.createDiv({ cls: this.authOk ? "s-saved" : "s-muted" });
-      if (this.authMsg) msg.setText(this.authMsg);
+      const pass = form.createEl("input", {
+        type: "password", placeholder: "Password (min 6)", cls: "s-input",
+        attr: { autocomplete: f.mode === "signup" ? "new-password" : "current-password" },
+      });
+      pass.value = f.password;
+      pass.oninput = () => { f.password = pass.value; };
+      const msg = form.createDiv({ cls: f.ok ? "s-saved" : "s-muted" });
+      if (f.msg) msg.setText(f.msg);
       const row = form.createDiv({ cls: "s-row" });
-      const run = async (fn: () => Promise<unknown>) => {
-        this.authOk = false;
+      const run = async (fn: () => Promise<void>) => {
+        f.ok = false;
         msg.removeClass("s-saved");
         msg.addClass("s-muted");
         msg.setText("…");
         try {
           await fn();
         } catch (e) {
-          this.authMsg = (e as Error)?.message ?? String(e);
-          this.authOk = false;
-          msg.setText(this.authMsg);
+          f.failed((e as Error)?.message ?? String(e));
+          msg.setText(f.msg);
         }
       };
-      if (this.authMode === "signin") {
+      if (f.mode === "signin") {
         row.createEl("button", { text: "Sign in", cls: "mod-cta" }).onclick = () =>
-          run(() => this.plugin.backend.signIn(email.value.trim(), pass.value));
+          run(async () => {
+            await this.plugin.backend.signIn(email.value.trim(), pass.value);
+            f.clearSecret(); // the status change that follows resets the whole form; this covers a slow one
+            pass.value = "";
+          });
       } else {
         row.createEl("button", { text: "Create account", cls: "mod-cta" }).onclick = () => run(async () => {
           const u = user!.value.trim();
           if (!/^[A-Za-z0-9_]{3,20}$/.test(u)) throw new Error("Nickname: 3–20 letters, digits or _.");
           const addr = email.value.trim();
           const r = await this.plugin.backend.signUp(addr, pass.value, u);
-          if (r === "confirm-email") {
-            this.authMsg = `Thanks! A confirmation email has been sent to ${addr}. Open it to activate your account.`;
-            this.authOk = true;
-            msg.removeClass("s-muted");
-            msg.addClass("s-saved");
-            msg.setText(this.authMsg);
-          }
+          f.signedUp(r, addr);
+          // "confirm-email": nobody is signed in; draw the form again with the notice and without the password
+          if (r === "confirm-email") void this.render();
         });
       }
     };

@@ -41,6 +41,9 @@
 .s-line { padding: 3px 0; font-size: var(--font-ui-small); border-bottom: 1px solid var(--background-modifier-border-hover); }
 .s-edit button { margin-top: 8px; }
 
+.s-account-btn { display: inline-flex; align-items: center; gap: 2px; }
+.s-account-caret { display: inline-flex; }
+.s-account-caret svg { width: 14px; height: 14px; }
 .s-header-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .s-icon-btn { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .s-icon-btn svg { width: 16px; height: 16px; }
