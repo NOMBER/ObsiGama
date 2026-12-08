@@ -66,6 +66,31 @@ Tests run on 8 Dec 2026: `npm run check` 23 files / 135 tests; `scripts/test-sql
 rollback 4 = 199); `scripts/rehearse-migration.sh` passed; game copies with the new SDK: HELLVAULT 15/15,
 Mini Old Games 84/84 + 6 integration suites (nothing pushed).
 
+### Owner review t62u: sign-out and account switching UI (8 Dec 2026, same branch, same PR)
+
+**Migration 7 is applied in production (owner, 8 Dec 2026) and frozen**; nothing here touches SQL or Supabase.
+Problem found in manual testing: no obvious way to sign out, so a second account could not be used. Done:
+- Header: the nickname is now an account menu (chevron): My profile, Switch account (sign out, then the sign-in form),
+  **Sign out**. One path: `backend.signOut()` (`src/views/hub-view.ts` → `openAccountMenu`/`signOutThen`).
+- `backend.signOut()` fixed: it used supabase-js's default global scope, which stops at a network error and leaves the
+  session saved, so an offline sign-out came back after a restart. Now `scope: "local"` (this device only), the saved
+  session is removed whatever the network says, and a fresh client is built if supabase-js reported an error.
+- The sign-in form lives in `src/auth-form.ts`: email, nickname, password and messages are wiped on every account
+  change (sign-out, A → B), the password also when the form is left and after every sign-up, everything when the hub
+  closes. After an account change the hub leaves account pages (library, friends, own profile) for the catalog;
+  notifications, cache and review pages were already dropped per account.
+- **Sign-up decision:** creating an account never leaves another account signed in. `backend.signUp()` signs the active
+  account out first (same `signOut()`), then signs up. With email confirmation (no session returned) the hub is plainly
+  signed out and shows "confirm your email, you are not signed in yet"; the form returns to Sign in with the email
+  kept and no password. A registered address (user without identities) is reported as such, not as "email sent". If
+  the sign-up fails (e.g. the nickname is taken) the player stays signed out. The form is only reachable when signed
+  out, so the UI never triggers the sign-out by surprise.
+- Games: sign-out deletes nothing (saves, achievements, SDK queue). Results made while signed out wait as unassigned;
+  A's unsent results stay A's (SDK isolation from t59u/t60u unchanged).
+Tests run on 8 Dec 2026: `npm run check` 26 files / 157 tests (new: `test/sign-out.test.ts` 9, real supabase-js against a
+fake Supabase API; `test/auth-form.test.ts` 11; `packages/sdk/test/sign-out-cycle.test.ts` 2); `scripts/test-sql.sh` 199
+checks (SQL unchanged). Not run: the menu itself in Obsidian (no desktop here); manual steps: `docs/MANUAL_TEST_WINDOWS.md`.
+
 ### Tests actually run (5 Dec 2026, Node 24, Postgres 17 scratch cluster, Supabase stub; and in CI)
 
 - `npm run check` (build + lint + unit tests): passed. 21 test files, 120 tests (baseline: 10 files, 55 tests).
@@ -94,9 +119,9 @@ Mini Old Games 84/84 + 6 integration suites (nothing pushed).
 
 ### Owner actions
 
-1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`, Windows: `docs/MANUAL_TEST_WINDOWS.md`), against the built-in server **before**
+0. (8 Dec) Migration 7 is applied in production; done. 1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`, Windows: `docs/MANUAL_TEST_WINDOWS.md`), against the built-in server **before**
 migration 7 (tests the fallback paths) and after it. 3. Back up production (`docs/DATABASE_MIGRATIONS.md`, Free plan
-has no automatic backups). 4. `01_preflight.sql` → migration 7 → `03_verify.sql` (+ `row_counts.sql` before/after).
+has no automatic backups). 4. (done) `01_preflight.sql` → migration 7 → `03_verify.sql` (+ `row_counts.sql` before/after).
 5. Optionally insert `server_config.public_url`. 6. Approve merge and the 1.2.0 tag/release.
 7. Later: game SDK upgrades per `docs/GAME_SDK_UPGRADE_PLAN.md`.
 

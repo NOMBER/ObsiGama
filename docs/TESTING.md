@@ -52,6 +52,9 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 | Server fallback, sync pause until confirmed, per-server ids, session ownership | `test/server.test.ts` |
 | ingest v2 → v1 fallback | `test/ingest-route.test.ts` |
 | A/B race (owner review t60u): switch account or server while the SDK saves state, request in flight, lost answer + resend counted once (deterministic, held `persist()` / `submit()`) | `packages/sdk/test/account-race.test.ts` |
+| Sign-out, restart, A → B → A with the real supabase-js client against a fake Supabase API (offline sign-out, sign-up during an active session, email confirmation) | `test/sign-out.test.ts` |
+| Auth form wiped on account change / password dropped, account menu, tab after an account change | `test/auth-form.test.ts` |
+| SDK: A → sign out → B → sign out → A, restart, unassigned results | `packages/sdk/test/sign-out-cycle.test.ts` |
 | Hub side of the A/B race: token pinned per batch, no v1 fallback after an account/server switch, `SubmitRequest.accountKey` check | `test/ingest-pin.test.ts` |
 | Links per server + account, 1.1 migration | `test/links.test.ts` |
 | Launch command safety | `test/plugin-host.test.ts` |
@@ -86,3 +89,10 @@ Use a **test vault**, not your main one.
 9. A/B race: link a game (SDK 0.2.0 build) in A and B; on a **test** project slow down `ingest_log` inserts (SQL in
    `docs/MANUAL_TEST_WINDOWS.md`), finish a run in A and switch to B within 5 s: the run is counted once for A and
    nothing for B. Remove the slow-down trigger afterwards.
+10. Account menu: signed in, click the nickname (chevron): "Signed in as @name", My profile, Switch account, Sign out.
+    Sign out: the hub shows the signed-out catalog, the bell and nickname are gone, no old name or notifications; the
+    sign-in form has no email or password from before. Games keep their saves; a run played now is "not assigned".
+11. Switch A → B → A (sign out, sign in as the other): each account shows only its own library, friends, notifications
+    and review state; restart Obsidian after each step: the signed-in account (or none, after a sign-out) comes back.
+12. Create account with email confirmation on: the hub stays signed out and says "confirm your email, you are not
+    signed in yet"; after confirming, Sign in works. Creating an account while signed in as A signs A out first.

@@ -11,7 +11,7 @@ add a new one with a later timestamp. Every file is safe to run more than once.
 | 4 | `20261120120000_mini_old_games_caps.sql` | Per-run caps for Mini Old Games | applied |
 | 5 | `20261125100000_notifications.sql` | Notifications and their RPCs | applied |
 | 6 | `20261125100100_reviews_and_catalog.sql` | Reviews RPCs, `launch_command`, `in_store`, icon URLs | applied |
-| 7 | `20261201100000_stage1_reliability_security.sql` | Stage I (1.2.0), see below | **not applied** – owner applies after backup |
+| 7 | `20261201100000_stage1_reliability_security.sql` | Stage I (1.2.0), see below **applied** (8 Dec 2026, owner; preflight, verify and row counts passed). **Frozen: never edit.** |
 
 ## Migration 7: Stage I reliability and security
 
@@ -19,10 +19,15 @@ One transaction (`begin … commit`): if any statement fails, nothing is changed
 No table, column or row is deleted, no column type is narrowed. One column is widened
 (`play_sessions.duration_ms` integer → bigint).
 
-**Why migration 7 was amended instead of adding migration 8 (5 Dec 2026):** migration 7 has not been applied to
+**Status (8 Dec 2026): migration 7 is applied in production and frozen.** The owner ran preflight, the migration, verify
+and the row-count comparison; all passed. The file must not be edited any more (sha256 of the file in this branch when it was frozen:
+`4e9966221072989ae1933e48350eb0d1d9a6f54b97dceaba5645190140308544`). Any database change from now on is a new migration (8, later timestamp). The UI work after this date (sign-out
+menu, sign-up flow) needed no database change.
+
+**Why migration 7 was amended instead of adding migration 8 (5 Dec 2026, before it was applied):** migration 7 has not been applied to
 production or any other shared database, so the review fixes (bigint play time, review privacy) went into the same
-file. One Stage I migration means one backup, one apply, one verify and one rollback file for the owner. Rule for the
-future: once migration 7 is applied anywhere shared, it is frozen like 1–6 and changes go into migration 8.
+file. One Stage I migration means one backup, one apply, one verify and one rollback file for the owner. Rule that
+now applies: migration 7 is applied in production, so it is frozen like 1–6 and changes go into migration 8.
 
 | Change | Why | Risk |
 |---|---|---|
