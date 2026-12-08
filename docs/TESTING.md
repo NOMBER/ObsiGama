@@ -100,6 +100,15 @@ filters / light / RU / offline / 420 px, game Updates, publisher form, profile R
 `ICONS_DIR` to its `icons` folder). These are **not** Obsidian screenshots: Obsidian's own CSS variables are stubbed, so the
 Native theme only approximates a real theme. Not part of the build or the plugin ZIP.
 
+### UI QA matrix and layout check (`scripts/ui-harness/qa.sh`)
+
+`bash scripts/ui-harness/qa.sh <out-dir> [shots|check]`: every screen (`qa-*` scenarios in `harness.ts`: home, news,
+long reviews, library, catalog, game tabs, friends, notifications, profile with many stats / long names / empty,
+auth, offline) × widths × Dark / Light / Native as PNG (`<screen>-<theme>-<width>[-ru].png`), and a check at
+360/420/760/1280/1600 px: no element wider than the content area (`scrollWidth <= clientWidth`) and every block of
+the page column on one left edge. `SCREENS`, `WIDTHS`, `THEMES`, `LANGS`, `HEIGHT` narrow or change the matrix; exit
+1 on a problem. CI runs the check in EN and RU (icons are not needed for it).
+
 ## Manual test in Obsidian (owner, before a release)
 
 Step by step for Windows, with an isolated test Supabase project (in Russian): `docs/MANUAL_TEST_WINDOWS.md`.

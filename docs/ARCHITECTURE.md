@@ -75,6 +75,7 @@ builds a `HubCtx` (`src/ui/context.ts`) that screens receive. Screens never impo
 | Components | `src/ui/components.ts`, `src/ui/game-tile.ts`, `src/ui/game-actions.ts` | shared widgets, Play / Install / Enable |
 | Stage III | `src/ui/game-stats.ts`, `src/ui/leaderboard.ts`, `src/levels.ts` | my progress per game, leaderboard view, XP / level rules (`docs/LEVELS.md`) |
 | Stage IV-A | `src/ui/feed-model.ts`, `src/ui/feed-card.ts`, `src/ui/screens/news.ts`, `src/ui/screens/game-updates.ts` | feed model (keys, order, v7 merge, v9 parsing), cards, News section, game Updates tab (`docs/NEWS.md`) |
+| QA pass | `src/ui/stat-view.ts` | per-game stats: labels from the manifests (`stat_defs`), formatting, key grid + "More" |
 | Texts | `src/i18n/` | `en.ts` (source), `ru.ts` (typed to the same keys), `t()` / `tn()` with plural rules |
 
 Account switch: `backend.onChange` → cache scope changes (`HubData.scope`), the session epoch from Stage I makes any
@@ -95,7 +96,12 @@ dashboard, search text and notifications are cleared, preferences switch to the 
 | Home latest news | the same first News page (shared cache) |
 | Game Updates tab | v7: none; v9: `get_game_news` when opened |
 | Profile / Friends / Notifications | as in 1.2.0; Profile adds one `reviews` select (Reviews section, 10 per page) |
+| Profile / game page stat names (QA pass) | one `stat_defs` select for the shown games, cached 10 min, only when a card has stats; 0 offline |
 | Search, sort, filters, grid/list, favourites, hidden | 0 (local) |
+
+Layout rule: `.og-content` is the scroll area; it holds exactly one `.og-page` column (max 1180 px, centred) and every
+screen renders into it. Width and horizontal centring live only there; blocks use vertical margins only, so no rule
+can move a block sideways (regression: `test/qa-pass.dom.test.ts`, CI layout check).
 
 ## Privacy
 

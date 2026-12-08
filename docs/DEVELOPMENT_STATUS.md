@@ -2,6 +2,30 @@
 
 Updated after every stage. Newest first.
 
+## UI & UX quality pass (same branch, PR #4, on 0558a57)
+
+After the owner's manual test of Stage IV-A in Obsidian. Client only: no migration, no server function, no SQL
+contract change. Checked in jsdom and headless Chrome (`scripts/ui-harness/qa.sh`), **not in Obsidian**.
+
+| Defect | Cause | Fix |
+|---|---|---|
+| Levels card (and bio, game tabs, home hero) starts further left than the other blocks on wide panes | `.og-content > * { max-width: 1180px; margin: 0 auto }` has the same specificity as later `margin: X 0` rules (`.og-level`, `.og-prose`, `.og-tabs`, hero), which reset the auto margins; visible only when the pane is wider than ~1450 px | one page column `.og-page` (the only place with width and centring) inside `.og-content`; blocks keep vertical margins only |
+| Profile game cards dropped stats (only 6 shown; the game page cut at 12) and showed raw keys | `slice(0, 6)` / `slice(0, 12)`; no access to the manifest names | `src/ui/stat-view.ts`: every stat, 4 key stats in a grid, the rest under "More (n)" (`<details>`); names from `stat_defs` (public table, one cached select per profile, only when a card has stats), raw key as fallback; empty values shown as "—"; Open game button |
+| Profile order inconsistent; many achievements made a long wall; empty profile showed nothing | composition grew per stage | header, level, stats, badges, showcase, games, recent achievements (6 + "Show all"), reviews, activity; empty-state text |
+| Long reviews: the cut text replaced the review (screen readers got only 280 characters), short reviews with many lines were not limited, no `aria-controls` | text sliced in JS by length only | full text in the DOM, CSS line clamp, "Read more / Show less" in place (`aria-expanded`, `aria-controls`) |
+| Scroll jumped to the top and the focus was lost on every filter, Load more, segmented arrow key | every re-render rebuilt the page | the view keeps scroll and the focused control (`data-fk`) on a re-render of the same page; Load more focuses the first new card; feed Page Up / Page Down |
+| Horizontal overflow at 360–420 px (library / catalog filters, 5 game tabs) | `.og-segmented` did not wrap | wraps, `max-width: 100%` |
+| Document scrollbar on the profile at 760–1280 px | the visually hidden avatar file input was positioned against the page | `.og-content { position: relative }` |
+| Friends search box 240 px tall with a floating icon | `.og-search { flex: 1 1 240px }` inside a column flex card | `flex: 0 0 auto` there |
+| Jump back in cards cramped at 1280 px | 240 px grid minimum | `min(100%, 280px)` |
+
+Tests: `test/qa-pass.dom.test.ts` (17), `test/stat-view.test.ts` (4); CI step "Layout check (headless Chrome)": every
+screen at 360/420/760/1280/1600 px, EN and RU: no horizontal overflow, one left edge for the page column.
+Screenshots: `/workspace/obsigama-qa-before`, `/workspace/obsigama-qa-after`, `/workspace/obsigama-qa-compare` (on the
+work machine, not in the repo).
+
+Not covered: the plugin settings tab cannot render in the harness (unchanged code); Native theme is approximated.
+
 ## Stage IV-A: News & community feed (branch `stage-4-news-community`)
 
 Built on the Stage III branch (2dfec10). Draft PR to `main`; merge order #1 → #2 → #3 → this PR. Production not
