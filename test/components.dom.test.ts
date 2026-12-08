@@ -43,7 +43,7 @@ describe("components", () => {
     expect(initials("HELLVAULT")).toBe("HE");
     expect(initials("")).toBe("?");
     expect(hueOf("abc")).toBe(hueOf("abc"));
-    expect(hueOf("abc")).toBeGreaterThanOrEqual(0);
+    expect(hueOf("abc")).toBeGreaterThanOrEqual(1);
     expect(hueOf("abc")).toBeLessThan(8);
   });
 
