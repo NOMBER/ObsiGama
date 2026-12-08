@@ -136,6 +136,8 @@ export class Backend {
   private username: string | null = null;
   private listeners = new Set<() => void>();
   private unsubAuth: (() => void) | null = null;
+  /** where supabase-js keeps this server's session in the plugin data file */
+  private storageKey = "";
 
   constructor(private plugin: Plugin, private settings: () => SSettings, private data: PluginDataFile) {}
 
@@ -152,6 +154,7 @@ export class Backend {
     if (srv.problem) console.warn(`[${PLATFORM_NAME}] ${srv.problem}`);
     if (s.online && this.configured()) {
       const storageKey = sessionKeyFor(srv.url);
+      this.storageKey = storageKey;
       await this.migrateSessions();
       if (gen !== this.generation) return;
       const storage = {
@@ -313,9 +316,20 @@ export class Backend {
 
   // ---------- auth ----------
   async signUp(email: string, password: string, username: string): Promise<"signed-in" | "confirm-email"> {
-    const { data, error } = await this.sb().auth.signUp({ email, password, options: { data: { username } } });
+    const sb = this.sb(); // offline / not connected: fail before touching the current session
+    // Decision: creating an account never leaves another account signed in behind it. The signed-in account is signed
+    // out first (the same signOut() as the menu uses), so the hub cannot keep showing A while B is being created, and
+    // a sign-up that needs email confirmation leaves a plainly signed-out hub. The hub's form is only reachable when
+    // signed out; this keeps the rule for any other caller.
+    if (this.session) await this.signOut();
+    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { username } } });
     if (error) throw error;
-    return data.session ? "signed-in" : "confirm-email";
+    if (data.session) return "signed-in"; // supabase-js saved the new session and announced it: the hub switches to it
+    // with confirmations on, an address that is already registered comes back as a user without identities
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error("This email is already registered. Sign in instead.");
+    }
+    return "confirm-email";
   }
   async signIn(email: string, password: string): Promise<void> {
     const { error } = await this.sb().auth.signInWithPassword({ email, password });
@@ -336,10 +350,28 @@ export class Backend {
     const key = this.status().accountKey;
     if (key && this.beforeSignOut) { try { await this.beforeSignOut(key); } catch (e) { console.warn(e); } }
     this.epoch.bump(); // answers still in flight belong to the account that is signing out
-    if (this.client) await this.client.auth.signOut();
+    const c = this.client;
+    let clean = !c;
+    if (c) {
+      try {
+        // "local": this device only, and the saved session is removed before the network is asked. The default
+        // ("global") stops at a network error and leaves the session saved: a restart would sign the account back in.
+        const { error } = await c.auth.signOut({ scope: "local" });
+        if (error) console.warn(`[${PLATFORM_NAME}] sign-out`, error);
+        clean = !error;
+      } catch (e) {
+        console.warn(`[${PLATFORM_NAME}] sign-out`, e);
+      }
+    }
+    // whatever supabase-js said, this device must not stay signed in, now or after a restart
+    if (this.storageKey) {
+      try { await this.data.removeAuth(this.storageKey); } catch (e) { console.warn(`[${PLATFORM_NAME}] could not clear the saved session`, e); }
+    }
     this.session = null;
     this.username = null;
+    this.epoch.bump();
     this.emit();
+    if (!clean) { this.clientKey = ""; await this.reconfigure(); } // a fresh client that reads the (now empty) saved session
   }
 
   /** A read: its answer is dropped (StaleSessionError) if the account or server changed while it was running. */
