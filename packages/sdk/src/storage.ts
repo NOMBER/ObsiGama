@@ -14,29 +14,51 @@ export interface PluginLike {
   registerEvent?(ref: unknown): void;
 }
 
-interface AdapterLike {
+export interface AdapterLike {
   exists(path: string): Promise<boolean>;
   read(path: string): Promise<string>;
   write(path: string, data: string): Promise<void>;
 }
 
+/**
+ * Crash-safe JSON file: every save writes the backup copy (`<file>.bak`) first and the main file second, each with
+ * an increasing `_seq`. If Obsidian quits in the middle of a write, at most one of the two files is broken, and
+ * load() takes the newest valid one. Older SDKs read only the main file and ignore `_seq`.
+ */
 export function pluginFileStorage(plugin: PluginLike, fileName = "obsigama-sync.json"): SdkStorage {
   const app = plugin.app as { vault?: { adapter?: AdapterLike; configDir?: string } };
   const adapter = app.vault?.adapter;
   const configDir = app.vault?.configDir;
   const dir = plugin.manifest.dir ?? (configDir ? `${configDir}/plugins/${plugin.manifest.id}` : null);
   if (!adapter || !dir) return memoryStorage();
-  const path = `${dir}/${fileName}`;
+  return twoFileStorage(adapter, `${dir}/${fileName}`);
+}
+
+export function twoFileStorage(adapter: AdapterLike, path: string): SdkStorage {
+  const bak = `${path}.bak`;
+  let seq = 0;
+  const readJson = async (p: string): Promise<Record<string, unknown> | null> => {
+    try {
+      if (!(await adapter.exists(p))) return null;
+      const v = JSON.parse(await adapter.read(p)) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      return null; // corrupt (e.g. a write interrupted by a crash)
+    }
+  };
+  const seqOf = (v: Record<string, unknown> | null) => (v && typeof v._seq === "number" && Number.isFinite(v._seq) ? v._seq : 0);
   return {
     async load() {
-      try {
-        return (await adapter.exists(path)) ? (JSON.parse(await adapter.read(path)) as unknown) : null;
-      } catch {
-        return null; // corrupt file: start fresh rather than break the game
-      }
+      const [main, backup] = [await readJson(path), await readJson(bak)];
+      const pick = main && backup ? (seqOf(backup) > seqOf(main) ? backup : main) : main ?? backup;
+      seq = Math.max(seqOf(main), seqOf(backup));
+      return pick;
     },
     async save(data) {
-      await adapter.write(path, JSON.stringify(data));
+      seq++;
+      const text = JSON.stringify(data && typeof data === "object" && !Array.isArray(data) ? { ...(data), _seq: seq } : data);
+      await adapter.write(bak, text);
+      await adapter.write(path, text);
     },
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SyncEvent } from "../src/protocol";
-import { applyResults, backoffMs, compact, enqueue, newIdem, replaceWithSnapshot, takeBatch } from "../src/queue";
+import { applyResults, backoffMs, compact, enqueue, insertSnapshot, newIdem, takeBatch } from "../src/queue";
 
 const stat = (idem: string, id: string, value: number, sent = false): SyncEvent => ({ idem, at: 1, type: "stat", payload: { id, value }, sent });
 
@@ -10,11 +10,11 @@ describe("queue", () => {
     expect(a).not.toBe(newIdem(1000));
     expect(a < b).toBe(true);
   });
-  it("overflow drops the oldest and tells the caller", () => {
+  it("enqueue never drops events; it only reports that a roll-up is due", () => {
     const q: SyncEvent[] = [];
     expect(enqueue(q, [stat("1", "k", 1), stat("2", "k", 1)], 3)).toBe(false);
     expect(enqueue(q, [stat("3", "k", 1), stat("4", "k", 1)], 3)).toBe(true);
-    expect(q.map((e) => e.idem)).toEqual(["2", "3", "4"]);
+    expect(q.map((e) => e.idem)).toEqual(["1", "2", "3", "4"]);
   });
   it("compacts only unsent sum deltas", () => {
     const q = [stat("1", "kills", 2, true), stat("2", "kills", 3), stat("3", "best", 9), stat("4", "kills", 4)];
@@ -34,15 +34,17 @@ describe("queue", () => {
     // not mergeable at all
     expect(compact([stat("1", "x", 1), stat("2", "x", 1)], () => false)).toHaveLength(2);
   });
-  it("snapshot replaces unsent events but keeps sent ones", () => {
+  it("snapshot goes after sent events and before unsent ones; nothing is dropped", () => {
     const snap: SyncEvent = { idem: "s", at: 1, type: "snapshot", payload: { stats: {}, achievements: {}, best: {} } };
-    const out = replaceWithSnapshot([stat("1", "k", 1, true), stat("2", "k", 1)], snap);
-    expect(out.map((e) => e.idem)).toEqual(["s", "1"]);
+    const out = insertSnapshot([stat("1", "k", 1, true), stat("2", "k", 1)], snap);
+    expect(out.map((e) => e.idem)).toEqual(["1", "s", "2"]);
   });
   it("batches, then removes finished events and keeps retries", () => {
     const q = [stat("1", "k", 1), stat("2", "k", 1), stat("3", "k", 1)];
     const b = takeBatch(q, 2);
-    expect(b.map((e) => e.sent)).toEqual([true, true]);
+    expect(b.map((e) => e.idem)).toEqual(["1", "2"]);
+    expect(q.map((e) => !!e.sent)).toEqual([true, true, false]);
+    expect(b.every((e) => !("sent" in e))).toBe(true);
     const { queue, rejected } = applyResults(q, [{ idem: "1", status: "accepted" }, { idem: "2", status: "retry" }, { idem: "3", status: "rejected", reason: "bounds" }]);
     expect(queue.map((e) => e.idem)).toEqual(["2"]);
     expect(rejected).toHaveLength(1);
@@ -52,5 +54,18 @@ describe("queue", () => {
     expect(backoffMs(1, mid)).toBe(30_000);
     expect(backoffMs(2, mid)).toBe(60_000);
     expect(backoffMs(20, mid)).toBe(30 * 60_000);
+  });
+});
+
+describe("takeBatch drops n when it does not matter", () => {
+  it("a rolled-up delta within one run's cap goes out without n (any server applies it exactly)", () => {
+    const q = [{ idem: "d", at: 1, type: "stat" as const, payload: { id: "kills", value: 80, n: 40 }, acct: "a" }];
+    const w = takeBatch(q, 200, { acct: "a", batched: false, cap: () => 100 });
+    expect(w).toEqual([{ idem: "d", at: 1, type: "stat", payload: { id: "kills", value: 80 } }]);
+  });
+  it("keeps n when the value needs it (batched hub)", () => {
+    const q = [{ idem: "d", at: 1, type: "stat" as const, payload: { id: "kills", value: 300, n: 4 }, acct: "a" }];
+    const w = takeBatch(q, 200, { acct: "a", batched: true, cap: () => 100 });
+    expect(w[0].payload).toEqual({ id: "kills", value: 300, n: 4 });
   });
 });
