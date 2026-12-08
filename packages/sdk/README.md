@@ -33,6 +33,9 @@ addConnectSetting(containerEl, s, Setting, { lang: "en" });
     different account than before passes `importLocal: true`, and the hub asks the player explicitly.
   - Server + account identity (`PlatformStatus.accountKey`, hub 1.2.0+): the same user id on another server is
     another account. Links stored by older hubs are upgraded without asking again.
+  - `SubmitRequest.accountKey` (optional): the account a batch belongs to. The SDK rechecks the account after saving
+    its state and right before `submit()`; hub 1.2.0 refuses a batch for another account and pins that account's auth
+    for the whole batch. Older hubs ignore the field.
   - Crash-safe state file: `obsigama-sync.json.bak` is written first, then the main file; the newest valid one loads.
   - `retry` results no longer make `flush()` loop; `syncNow()` waits for a flush already in progress.
 

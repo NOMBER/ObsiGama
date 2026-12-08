@@ -51,6 +51,21 @@ Production database **not touched**.
    and `scripts/rehearse-migration.sh` (1–6 with data → preflight → backup → apply → verify → re-apply → rollback →
    re-apply → restore into a new database), run locally and in CI.
 
+### Owner review t60u: account switch during sync (8 Dec 2026, same branch, same PR)
+
+**Risk confirmed.** `flushOnce()` took A's batch, awaited `persist()`, then called `submit()`; the hub checked only the
+account signed in at that moment, and supabase-js reads the access token per request. If the player switched to B
+during the save (game allowed in both), A's runs went to B. `packages/sdk/test/account-race.test.ts` reproduced it
+(4 failures on the old code: the server received A's events with B's auth), and passes after the fix.
+Fixed in three layers (details: `docs/SECURITY.md`): SDK recheck before `submit()` + optional
+`SubmitRequest.accountKey`; hub refuses a mismatched key; backend pins client/user/token for every RPC of a batch and
+stops after an account, server or client change (also no v2 → v1 fallback with another auth). Protocol stays 1;
+the field is optional both ways. No SQL change. Windows manual test guide: `docs/MANUAL_TEST_WINDOWS.md`.
+
+Tests run on 8 Dec 2026: `npm run check` 23 files / 135 tests; `scripts/test-sql.sh` (smoke 73, stage1 61 × 2,
+rollback 4 = 199); `scripts/rehearse-migration.sh` passed; game copies with the new SDK: HELLVAULT 15/15,
+Mini Old Games 84/84 + 6 integration suites (nothing pushed).
+
 ### Tests actually run (5 Dec 2026, Node 24, Postgres 17 scratch cluster, Supabase stub; and in CI)
 
 - `npm run check` (build + lint + unit tests): passed. 21 test files, 120 tests (baseline: 10 files, 55 tests).
@@ -79,7 +94,7 @@ Production database **not touched**.
 
 ### Owner actions
 
-1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`), against the built-in server **before**
+1. Review the PR. 2. Manual test in a test vault (`docs/TESTING.md`, Windows: `docs/MANUAL_TEST_WINDOWS.md`), against the built-in server **before**
 migration 7 (tests the fallback paths) and after it. 3. Back up production (`docs/DATABASE_MIGRATIONS.md`, Free plan
 has no automatic backups). 4. `01_preflight.sql` → migration 7 → `03_verify.sql` (+ `row_counts.sql` before/after).
 5. Optionally insert `server_config.public_url`. 6. Approve merge and the 1.2.0 tag/release.

@@ -167,7 +167,10 @@ SDK 0.2.0 work with hub 1.1.0.
   of runs). The hub sends roll-ups whole when it advertises `features: ["batched-events"]`; otherwise the SDK splits them
   into per-run events (`<idem>.0`, `<idem>.1`, …) that every server counts exactly. The queue never exceeds 2,000.
 - **Accounts:** every event is tagged with the account it was made for (`PlatformStatus.accountKey` = server + user).
-  It is never sent to another account. Progress synced to one account is offered to another only through
+  It is never sent to another account. SDK 0.2.0 also sends `SubmitRequest.accountKey` (the account the batch
+  belongs to, optional): hub 1.2.0 refuses the batch if another account is signed in and pins the auth of that
+  account for every request of the batch; older hubs ignore the field (the SDK still rechecks the account right
+  before sending). Progress synced to one account is offered to another only through
   `requestLink({ importLocal: true })`, which shows an explicit dialog.
 - **Unassigned results (SDK 0.2.0):** a run finished while the player is signed out of ObsiGama, or while another
   account than the linked one is signed in, belongs to no account. It is never put into the previous account's queue

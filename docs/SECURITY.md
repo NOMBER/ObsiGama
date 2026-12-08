@@ -30,6 +30,18 @@
 - Results made while signed out or while another account than the linked one is signed in are **unassigned**: never
   put into the previous account's queue and never sent by themselves. Only an explicit "Add to @user" or the hub's
   consent dialog (which names the account and the number of results) assigns them. Declining keeps them on the device.
+- **A batch for account A never goes out with B's auth** (owner review t60u). Three layers:
+  1. SDK (`packages/sdk/src/client.ts`, `flushOnce()` → `stillSendable()`): after the state is saved and right before
+     `submit()`, the SDK checks again that the signed-in account (server + user) is still the batch's account and the
+     game is still linked; otherwise the batch stays queued. `SubmitRequest.accountKey` carries the expected account.
+  2. Hub (`src/platform-api.ts`, `submit()` → `submitAccountMatches()`): a batch whose `accountKey` is not the account
+     signed in now is refused (`signed-out`), before any network call. SDK 0.1.x sends no key: the batch is pinned to
+     the account signed in when `submit()` starts.
+  3. Backend (`src/backend.ts`, `ingest()`): the Supabase client, user and access token are captured once; every RPC
+     of the batch (including the v2 → v1 fallback) sends that token explicitly (`Authorization` header), and no new
+     RPC starts after an account, server or client change (`AccountChangedError`). A request already on the wire
+     finishes for A; its answer updates A's events only; account-wide stats/badges are applied only if A is still
+     signed in. A lost answer is resent later with the same `idem` keys; the server counts it once.
 
 ## Network
 

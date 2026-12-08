@@ -51,6 +51,8 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 | Hub + real SDK against new / old / rolled-back servers | `test/hub-sdk-compat.test.ts` |
 | Server fallback, sync pause until confirmed, per-server ids, session ownership | `test/server.test.ts` |
 | ingest v2 → v1 fallback | `test/ingest-route.test.ts` |
+| A/B race (owner review t60u): switch account or server while the SDK saves state, request in flight, lost answer + resend counted once (deterministic, held `persist()` / `submit()`) | `packages/sdk/test/account-race.test.ts` |
+| Hub side of the A/B race: token pinned per batch, no v1 fallback after an account/server switch, `SubmitRequest.accountKey` check | `test/ingest-pin.test.ts` |
 | Links per server + account, 1.1 migration | `test/links.test.ts` |
 | Launch command safety | `test/plugin-host.test.ts` |
 | Trusted images | `test/image-trust.test.ts` |
@@ -60,6 +62,7 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 
 ## Manual test in Obsidian (owner, before a release)
 
+Step by step for Windows, with an isolated test Supabase project (in Russian): `docs/MANUAL_TEST_WINDOWS.md`.
 Use a **test vault**, not your main one.
 
 1. Copy `main.js`, `manifest.json`, `styles.css` from the PR build (or `npm run build`) into
@@ -80,3 +83,6 @@ Use a **test vault**, not your main one.
    everyone" in the profile editor: visible to everyone.
 8. Sign out: the hub returns to the signed-out catalog; switch accounts quickly while the bell is loading: the other
    account's notifications never appear.
+9. A/B race: link a game (SDK 0.2.0 build) in A and B; on a **test** project slow down `ingest_log` inserts (SQL in
+   `docs/MANUAL_TEST_WINDOWS.md`), finish a run in A and switch to B within 5 s: the run is counted once for A and
+   nothing for B. Remove the slow-down trigger afterwards.
