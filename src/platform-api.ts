@@ -7,6 +7,7 @@ import {
 import { PLATFORM_NAME } from "./brand";
 import type SPlugin from "./main";
 import { OfflineError } from "./net";
+import { isAccountChanged } from "./session-epoch";
 import { addLink, findLink, removeLink } from "./links";
 
 export class SPlatformAPI implements PlatformAPI {
@@ -111,12 +112,18 @@ export class SPlatformAPI implements PlatformAPI {
     if (!st.enabled) return { ok: false, error: "disabled" };
     if (!st.configured) return { ok: false, error: "server", message: pausedMessage(this.plugin.backend.status().syncPaused) };
     if (!st.signedIn) return { ok: false, error: "signed-out" };
+    // the batch belongs to one account: refuse it unless that account is the one signed in now (SDK 0.2.0+ sends it)
+    const current = this.plugin.backend.status().accountKey;
+    if (typeof req.accountKey === "string" && !submitAccountMatches(req.accountKey, current, st.userId)) {
+      return { ok: false, error: "signed-out", message: "The account changed; results wait for the account they belong to." };
+    }
     if (!this.isLinked(req.gameId)) return { ok: false, error: "not-linked" };
     if (!Array.isArray(req.events) || req.events.length > 200) return { ok: false, error: "server", message: "bad batch" };
     try {
       const client: Record<string, unknown> = { hub: this.plugin.manifest.version };
       if (typeof req.sdk === "string" && req.sdk.length <= 20) client.sdk = req.sdk;
-      const data = await this.plugin.backend.ingest(req.gameId, req.manifestVersion, req.events, client);
+      // pinned to the account checked above (for SDK 0.1.x, which sends no accountKey: the account signed in now)
+      const data = await this.plugin.backend.ingest(req.gameId, req.manifestVersion, req.events, client, current ?? undefined);
       if (typeof data.error === "string") {
         const e = data.error;
         const known: PlatformError[] = ["disabled", "signed-out", "not-linked", "unknown-game", "rate-limited", "network", "server"];
@@ -136,6 +143,7 @@ export class SPlatformAPI implements PlatformAPI {
       };
     } catch (e) {
       if (e instanceof OfflineError) return { ok: false, error: "disabled" };
+      if (isAccountChanged(e)) return { ok: false, error: "signed-out", message: (e as Error).message };
       const msg = (e as Error)?.message ?? String(e);
       const status = (e as { status?: number })?.status;
       return { ok: false, error: status && status >= 500 ? "server" : "network", message: msg };
@@ -151,6 +159,16 @@ function pausedMessage(paused: boolean): string {
   return paused
     ? `Sync is paused: the custom server in ${PLATFORM_NAME} settings is invalid. Results stay in the game until you fix it or confirm the built-in server in ${PLATFORM_NAME}.`
     : `${PLATFORM_NAME} has no server configured`;
+}
+
+/**
+ * SubmitRequest.accountKey matches the account signed in now. The SDK sends PlatformStatus.accountKey; with a bare
+ * user id (state from a hub that had no account keys) only the same user on the same server would match, which
+ * cannot be told apart here, so a bare id is accepted only when the hub has no account key either.
+ */
+export function submitAccountMatches(expected: string, currentKey: string | null, currentUserId: string | null): boolean {
+  if (currentKey) return expected === currentKey;
+  return currentUserId != null && expected === currentUserId;
 }
 
 /** Results the game says belong to no account yet (SDK 0.2.0+), sanitised. */

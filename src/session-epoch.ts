@@ -6,6 +6,15 @@ export class StaleSessionError extends Error {
   constructor() { super("The account or server changed while this was loading."); this.name = "StaleSessionError"; }
 }
 
+/** A write was prepared for one account (or server) and another one is signed in now: it is not sent. */
+export class AccountChangedError extends Error {
+  constructor(msg = "The account or server changed; the results wait for the account they belong to.") { super(msg); this.name = "AccountChangedError"; }
+}
+
+export function isAccountChanged(e: unknown): boolean {
+  return e instanceof AccountChangedError || (e as { name?: unknown } | null)?.name === "AccountChangedError";
+}
+
 export function isStale(e: unknown): boolean {
   return e instanceof StaleSessionError || (e as { name?: unknown } | null)?.name === "StaleSessionError";
 }

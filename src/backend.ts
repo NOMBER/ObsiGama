@@ -4,7 +4,7 @@ import type { Plugin } from "obsidian";
 import { makeFetch, OfflineError } from "./net";
 import { PLATFORM_NAME } from "./brand";
 import { accountKey, isSecretKey, issuerUrl, serverOf, sessionKeyFor, syncPaused, type ResolvedServer } from "./server";
-import { SessionEpoch } from "./session-epoch";
+import { AccountChangedError, SessionEpoch } from "./session-epoch";
 import { freshCaps, isMissingFunction, routeIngest, type ServerCaps } from "./ingest-route";
 import type { PluginDataFile } from "./plugin-data";
 import type { SSettings } from "./settings";
@@ -504,9 +504,32 @@ export class Backend {
   }
 
   /** Sync RPC used by game plugins through the PlatformAPI. */
-  async ingest(gameId: string, manifestVersion: number, events: unknown[], client: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  /**
+   * Sends one batch for exactly `expectedAccountKey` (the account the game's events belong to).
+   * The client, the user and the access token are pinned when this starts: every RPC of the batch (v2 and the v1
+   * fallback) carries that account's token explicitly, and none is started once the account or server changed
+   * (AccountChangedError, the game keeps the events and re-sends them with the same idem keys).
+   * A request already on the wire stays with the account it was sent for.
+   */
+  async ingest(gameId: string, manifestVersion: number, events: unknown[], client: Record<string, unknown> = {},
+    expectedAccountKey?: string): Promise<Record<string, unknown>> {
+    const c = this.client, session = this.session;
+    const key = this.status().accountKey;
+    if (!c || !session || !key) throw new AccountChangedError("Signed out.");
+    if (expectedAccountKey !== undefined && expectedAccountKey !== key) throw new AccountChangedError();
+    const epoch = this.epoch.current, gen = this.generation;
+    const call = async (fn: string, args: Record<string, unknown>): Promise<unknown> => {
+      if (this.client !== c || this.generation !== gen || this.epoch.current !== epoch || this.session?.user.id !== session.user.id) {
+        throw new AccountChangedError();
+      }
+      // same user: a token refreshed meanwhile is fine; never the token of whoever is signed in when fetch() runs
+      const token = this.session?.access_token ?? session.access_token;
+      const res: { data: unknown; error: unknown } = await c.rpc(fn, args).setHeader("Authorization", `Bearer ${token}`);
+      if (res.error) throw toError(res.error);
+      return res.data;
+    };
     const before = this.caps.v2;
-    const data = await routeIngest((fn, args) => this.rpc(fn, args), this.caps, Date.now(), gameId, manifestVersion, events, client);
+    const data = await routeIngest(call, this.caps, Date.now(), gameId, manifestVersion, events, client);
     if (before !== this.caps.v2) this.emit();
     return data;
   }
