@@ -61,7 +61,7 @@ describe("local state", () => {
     expect(mergeAchievementMaps({ a: 5, b: 1 }, { a: 3, c: 9 })).toEqual({ a: 3, b: 1, c: 9 });
   });
   it("normalizes garbage", () => {
-    const s = normalizeState({ connect: "yes", stats: { a: 1, b: {}, c: "x" }, queue: [1, { idem: "i", type: "stat" }] });
+    const s = normalizeState({ connect: "yes", stats: { a: 1, b: {}, c: "x" }, queue: [1, { idem: "i", type: "stat", payload: { id: "a", value: 1 } }, { idem: "j", type: "stat" }] });
     expect(s.connect).toBe(false);
     expect(s.stats).toEqual({ a: 1, c: "x" });
     expect(s.queue).toHaveLength(1);
