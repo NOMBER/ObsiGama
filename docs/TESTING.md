@@ -62,6 +62,24 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 | Request cache (TTL, LRU, dedupe, scope, no write-back after invalidate) | `test/request-cache.test.ts` |
 | Offline library model and cache file | `test/offline.test.ts` |
 | Network guard while offline | `test/net-guard.test.ts` |
+| 2.0.0: dictionaries (same keys and placeholders in en / ru, plural forms, language choice) | `test/i18n.test.ts` |
+| 2.0.0: favourites / hidden / recent per account + server, limits, one-time 1.2.0 import, debounced save | `test/prefs.test.ts` |
+| 2.0.0: routes, back stack, account-change reset, layout widths, keyboard targets | `test/route.test.ts` |
+| 2.0.0: library model (statuses, search with accents, sort, filters, hidden, 600 games under 50 ms) | `test/library-model.test.ts` |
+| 2.0.0: components in jsdom (placeholder on missing / broken / untrusted image, progress ARIA, segmented keys, search debounce, async button errors) | `test/components.dom.test.ts` |
+| 2.0.0: the real `HubView` in jsdom with a fake backend: navigation ARIA + keyboard, empty library, 520 games (paging, local search, no requests), grid / list, Online off = 0 requests, network error → offline catalog + Retry, untrusted images, A → B switch (no A data, prefs isolated, late A answer not drawn), sign-out from the account menu, Russian, themes, password cleared | `test/hub-view.dom.test.ts` |
+
+DOM tests run in jsdom (dev dependency only). `obsidian` is replaced in tests by `test/helpers/fake-obsidian.ts`
+(minimal `ItemView`, `Menu`, `Notice`, `setIcon`, `getLanguage`; `requestUrl` throws so a hidden network call fails
+the test). `test/helpers/fake-hub.ts` builds a fake plugin with scenario data and records every backend call.
+
+## Screenshots without Obsidian (`scripts/ui-harness/`)
+
+`bash scripts/ui-harness/shoot.sh [out-dir]` bundles the real `HubView` with the fake Obsidian helpers and fake data,
+opens it in headless Chrome and saves PNGs (dark, light, native, Russian, empty, guest, offline, network error,
+600 games, compact 420 px, medium 760 px, …). Needs Chrome and `lucide-static` (icons only for the pictures; set
+`OG_LUCIDE` to its folder). These are **not** Obsidian screenshots: Obsidian's own CSS variables are stubbed, so the
+Native theme only approximates a real theme. Not part of the build or the plugin ZIP.
 
 ## Manual test in Obsidian (owner, before a release)
 

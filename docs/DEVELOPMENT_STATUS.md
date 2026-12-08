@@ -2,6 +2,40 @@
 
 Updated after every stage. Newest first.
 
+## Stage II: Global Redesign (branch `stage-2-global-redesign`)
+
+Target 2.0.0 (version bumped in this branch only; no tag, no release). Built on the Stage I branch: Draft PR to
+`main`, **review and merge only after PR #1** (until then its diff also contains the Stage I commits).
+No server changes: no new migrations, RPCs or requests; production not touched.
+
+### Done
+
+- Hub split into modules (`docs/ARCHITECTURE.md`, "Hub UI modules"): `hub-view.ts` went from ~1,000 lines to a thin
+  view; rendering (`src/ui/screens`, `shell.ts`, components), UI state (`route.ts`, `prefs*.ts`) and data loading
+  (`data.ts`) are separate. `Backend` and `SPlatformAPI` unchanged for games.
+- Design system with three themes (Dark default, Light, Native), adaptive left navigation, focus states, ARIA,
+  keyboard navigation, reduced motion (`docs/DESIGN_SYSTEM.md`).
+- Dashboard, library (grid / list, search, sort, filters, favourites, hidden, statuses, Play / Install / Enable,
+  offline), catalog (search, sort, filters, paging), game page, profile, friends, notifications in the new look.
+- Favourites / hidden / recent per account + server (`data.json` → `__ui`), 1.2.0 values moved once.
+- Account switch: Stage I epoch + cache scope reused; route, history, search and notifications reset.
+- English + Russian (`src/i18n/`), automatic from Obsidian's language, overridable in settings; hub, settings tab,
+  commands and the consent / fallback dialogs use the dictionaries. Notice texts that tests or users rely on are
+  unchanged in English.
+- Tests: DOM tests for the real `HubView` (see `docs/TESTING.md`); screenshot harness (`scripts/ui-harness/`).
+
+### Not done / limits
+
+- Not run inside Obsidian (no desktop here). Screenshots come from headless Chrome with stubbed Obsidian CSS.
+- Covers / screenshots for games: the layout has slots, but there is no server field for them yet (Stage III).
+- Native theme look depends on the community theme; only checked with stubbed variables.
+
+### Backlog (not blocking)
+
+- HELLVAULT: test account NomberTest shows achievements but has no `play_sessions` rows; possible cause: the old
+  HELLVAULT SDK 0.1.x or its run-finish logic. Check after the game moves to SDK 0.2.0 (`docs/GAME_SDK_UPGRADE_PLAN.md`).
+
+
 ## Stage I: Reliability & Security (branch `stage-1-reliability-security`)
 
 Target 1.2.0 (hub), SDK 0.2.0, migration 7. Pull Request to `main`, **not merged, no tag, no release**.
@@ -115,7 +149,7 @@ checks (SQL unchanged). Not run: the menu itself in Obsidian (no desktop here); 
   (`docs/GAME_SDK_UPGRADE_PLAN.md`, separate PRs).
 - SecretStorage for the session (needs `minAppVersion` ≥ 1.11.4 or a guarded path) – documented, not done.
 - `ingest_log` / `scores` retention (`docs/SUPABASE_BUDGET.md`) – needs approval.
-- `hub-view.ts` is ~1,000 lines; split it at the start of Stage II.
+- `hub-view.ts` split: done in Stage II (branch `stage-2-global-redesign`).
 
 ### Owner actions
 

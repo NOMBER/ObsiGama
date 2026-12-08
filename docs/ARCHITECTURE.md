@@ -23,7 +23,7 @@ changed since.
 ## Components
 
 - **OBSIGAMA plugin** (`src/`): `Backend` (supabase-js, vault-scoped session storage, fetch guard), `SPlatformAPI`
-  (in-process API for games, consent), `HubView` (Catalog, Library, Friends, Profile; plain DOM),
+  (in-process API for games, consent), `HubView` (thin view; screens in `src/ui/`, plain DOM),
   settings (server, master switch, connected games).
 - **SDK** (`packages/sdk/`): `SClient` (local state, queue, flush), pure `state.ts` (merge rules) and `queue.ts`
   (idempotency keys, compaction, snapshot, batching, backoff), `settings-ui.ts` (toggle + status).
@@ -60,6 +60,38 @@ sign-out. Older servers without migration 7: every new RPC falls back to the 1.1
 | `src/plugin-host.ts` | Play runs only the game's own launch command or a well-known start command |
 | `src/request-cache.ts`, `src/offline.ts`, `src/offline-store.ts` | caching and the offline library |
 
+## Hub UI modules (2.0.0)
+
+`src/views/hub-view.ts` is now a thin Obsidian view: router, size/layout, theme, account-change handling, and it
+builds a `HubCtx` (`src/ui/context.ts`) that screens receive. Screens never import the view.
+
+| Layer | Files | Purpose |
+|---|---|---|
+| UI state | `src/ui/route.ts`, `src/ui/prefs.ts`, `src/ui/prefs-store.ts`, `src/ui/theme.ts` | routes + back stack; favourites / hidden / recent per account + server; device view choices; theme class |
+| Data loading | `src/ui/data.ts`, `src/ui/library-data.ts` | the only place screens get server data: `RequestCache` scoped to server + account, offline fallbacks, stale-session checks |
+| Pure models | `src/ui/library-model.ts` | library = owned ∪ installed ∪ favourites; status, search, sort, filters, counts, dashboard model (tested without DOM) |
+| Shell | `src/ui/shell.ts` | left navigation, top bar (Stage I account menu), banners |
+| Screens | `src/ui/screens/*.ts` | dashboard, library, catalog, game page, profile, friends, notifications, auth (Stage I `AuthForm`) |
+| Components | `src/ui/components.ts`, `src/ui/game-tile.ts`, `src/ui/game-actions.ts` | shared widgets, Play / Install / Enable |
+| Texts | `src/i18n/` | `en.ts` (source), `ru.ts` (typed to the same keys), `t()` / `tn()` with plural rules |
+
+Account switch: `backend.onChange` → cache scope changes (`HubData.scope`), the session epoch from Stage I makes any
+late answer for the old account throw `StaleSessionError` (nothing is drawn), the route and back stack reset to the
+dashboard, search text and notifications are cleared, preferences switch to the new scope. Preferences live in
+`data.json` under `__ui` (written with the serialized `PluginDataFile.merge`, debounced 1.5 s), at most 40 scopes ×
+500 ids. 1.2.0 favourites / recent launches (device-wide) are moved once into the scope active at first start.
+
+### Requests per screen (2.0.0, unchanged totals)
+
+| Screen | Requests |
+|---|---|
+| Dashboard | catalog (cached 10 min) + own `get_profile` (cached 60 s); 0 when offline |
+| Library | catalog + own `get_profile` (same cache as the dashboard) |
+| Catalog | catalog + small `user_library` id select (cached) |
+| Game page | catalog from cache; reviews only when the Reviews tab opens (20 per page) |
+| Profile / Friends / Notifications | as in 1.2.0 |
+| Search, sort, filters, grid/list, favourites, hidden | 0 (local) |
+
 ## Privacy
 
 `profiles` exposes only id, username, display name, avatar, privacy and join date directly. Everything else (bio,
@@ -71,4 +103,3 @@ profile, or accepted friend.
 - Obsidian `app.plugins` is undocumented; discovery is guarded and backed by workspace events.
 - Safari/iOS can't encode WebP from canvas (WASM encoder or Edge Function re-encode later).
 - `scores` and `ingest_log` grow by one row per run/event; add retention before it matters (see `docs/SUPABASE_BUDGET.md`).
-- `src/views/hub-view.ts` (~1,000 lines) should be split into modules at the start of Stage II.
