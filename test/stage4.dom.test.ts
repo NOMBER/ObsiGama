@@ -100,17 +100,17 @@ describe("News feed on production v7 (no server update)", () => {
   });
 
   it("privacy: reviews the server hides (RLS) never appear, signed out or for a stranger", async () => {
-    const reviews = [rev(5, "Priv", "hellvault", iso(26), "SECRET text"), rev(3, "Carol", "hellvault", iso(25), "Open text")];
+    const reviews = [rev(5, "Priv", "hellvault", iso(26), "HIDDEN-REVIEW text"), rev(3, "Carol", "hellvault", iso(25), "Open text")];
     const canSeeReview = (viewer: string | null, r: ReviewItem) => r.user_id !== U(5) || viewer === U(5) || viewer === U(6);
     let h = await open({ user: null, catalog, reviews, canSeeReview });
     await h.go({ section: "news" });
     expect(text(h.el)).toContain("Open text");
-    expect(text(h.el)).not.toContain("SECRET");
+    expect(text(h.el)).not.toContain("HIDDEN-REVIEW");
     expect(btn(h.el, "Friends only")).toBeUndefined(); // filters that need an account are hidden
     resetNewsUi();
     h = await open({ user: { id: U(6), username: "PrivFriend" }, catalog, reviews, canSeeReview, friends: [friend(5, "Priv")] });
     await h.go({ section: "news" });
-    expect(text(h.el)).toContain("SECRET text");
+    expect(text(h.el)).toContain("HIDDEN-REVIEW text");
   });
 
   it("account switch A -> B: A's feed, filters and friends' reviews are gone at once", async () => {
