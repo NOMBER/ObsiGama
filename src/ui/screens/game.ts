@@ -14,7 +14,8 @@ import { primaryAction } from "../game-tile";
 import { addToLibrary } from "./catalog";
 import { userRow } from "./people";
 import type { GameTab } from "../route";
-import { loadGameProgress, statLabel, type GameProgress } from "../game-stats";
+import { loadGameProgress, type GameProgress } from "../game-stats";
+import { renderStats, statEntries } from "../stat-view";
 import { leaderboardUi, renderLeaderboard } from "../leaderboard";
 import { renderLatestGameNews, renderUpdatesTab } from "./game-updates";
 import { feedCard } from "../feed-card";
@@ -105,7 +106,10 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
   if (!ctx.alive()) return;
   const progress = await loadGameProgress(ctx, g, online);
   if (!ctx.alive()) return;
-  renderProgress(main, progress, ctx.status().signedIn);
+  // stat labels from the game's manifest only when online (the vault source works offline with readable raw keys)
+  const names = online && progress?.stats.length ? (await ctx.data.statNames([g.id])).get(g.id) : undefined;
+  if (!ctx.alive()) return;
+  renderProgress(main, progress, ctx.status().signedIn, names);
 
   const d = section(side, t("game.details"));
   const dl = d.createEl("dl", { cls: "og-details" });
@@ -127,7 +131,7 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
   }
 }
 
-function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: boolean): void {
+function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: boolean, names?: Map<string, string>): void {
   const s = section(parent, t("game.progress"));
   if (!p) {
     s.createDiv({ cls: "og-muted", text: signedIn ? t("game.noProgress") : t("game.noProgressGuest") });
@@ -145,8 +149,7 @@ function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: b
     s.createDiv({ cls: "og-muted", text: t("home.lastPlayed", { when: fromNow(iso) }) });
   }
   if (p.stats.length) {
-    const kv = s.createDiv({ cls: "og-kv" });
-    for (const [k, v] of p.stats) { kv.createSpan({ cls: "og-muted", text: statLabel(k) }); kv.createSpan({ text: typeof v === "number" ? fmtNumber(v) : v }); }
+    renderStats(s, statEntries(null, Object.fromEntries(p.stats), names), 6);
   }
 }
 

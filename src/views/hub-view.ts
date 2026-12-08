@@ -41,6 +41,8 @@ export class HubView extends ItemView {
   private router = new Router();
   private data: HubData;
   private renderSeq = 0;
+  /** route of the last render without the game tab: a re-render of the same page keeps its scroll position */
+  private lastPageKey = "";
   private unsub: (() => void) | null = null;
   private lastAuthKey = "";
   private notices: NoticeState = { items: [], unread: 0, at: 0 };
@@ -196,6 +198,13 @@ export class HubView extends ItemView {
     const seq = ++this.renderSeq;
     const ctx: HubCtx = { ...this.ctx, alive: () => seq === this.renderSeq };
     const root = this.contentEl;
+    // a re-render of the same page (filter, Load more, a saved form) keeps the scroll position and the focused control
+    const pageKey = JSON.stringify({ ...this.router.current, gameTab: undefined });
+    const samePage = pageKey === this.lastPageKey;
+    this.lastPageKey = pageKey;
+    const keepScroll = samePage ? root.querySelector<HTMLElement>(".og-content")?.scrollTop ?? 0 : 0;
+    const active = activeDocument.activeElement;
+    const focusKey = active && root.contains(active) ? active.closest("[data-fk]")?.getAttribute("data-fk") ?? null : null;
     root.empty();
     root.addClass("s-hub");
     root.addClass("og-hub");
@@ -223,7 +232,9 @@ export class HubView extends ItemView {
     renderNav(app, ctx, opts);
     const main = app.createDiv({ cls: "og-main" });
     renderTopbar(main, ctx, opts);
-    const content = main.createEl("main", { cls: "og-content", attr: { "aria-live": "off" } });
+    const scroller = main.createEl("main", { cls: "og-content", attr: { "aria-live": "off" } });
+    // one page column for every screen: width and centring live here only, so no block's own margin can shift it
+    const content = scroller.createDiv({ cls: "og-page" });
     renderBanners(content, ctx);
     if (this.focusTitle) {
       this.focusTitle = false;
@@ -266,7 +277,15 @@ export class HubView extends ItemView {
       ]);
     } finally {
       loading.remove();
+      if (ctx.alive()) this.restoreView(scroller, keepScroll, focusKey);
     }
+  }
+
+  private restoreView(scroller: HTMLElement, scrollTop: number, focusKey: string | null): void {
+    if (scrollTop) scroller.scrollTop = scrollTop;
+    if (!focusKey) return;
+    const el = Array.from(this.contentEl.querySelectorAll<HTMLElement>("[data-fk]")).find((e) => e.getAttribute("data-fk") === focusKey);
+    if (el && activeDocument.activeElement !== el && !this.contentEl.contains(activeDocument.activeElement === activeDocument.body ? null : activeDocument.activeElement)) el.focus({ preventScroll: true });
   }
 
   /** The bell (popover, unread count) and the nav badge, without re-rendering the page. */

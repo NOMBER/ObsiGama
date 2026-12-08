@@ -18,19 +18,25 @@ export const KIND_ICON: Record<FeedKind, string> = {
 
 const SHORT = 280;
 
-/** Long text: the first 280 characters with "Show more" (aria-expanded); short text as is. */
+/**
+ * Long text: shown in full in the DOM (screen readers and search read everything) but clamped to a few lines with
+ * "Read more" / "Show less" (aria-expanded, aria-controls). Short text as is. No re-render, the feed does not move.
+ */
+let clampSeq = 0;
 export function expandable(parent: HTMLElement, text: string, cls = "og-prose"): void {
-  const p = parent.createEl("p", { cls });
-  if (text.length <= SHORT) { p.setText(text); return; }
-  let open = false;
-  const btn = parent.createEl("button", { cls: "og-link-btn", attr: { type: "button", "aria-expanded": "false" } });
-  const paint = () => {
-    p.setText(open ? text : text.slice(0, SHORT).replace(/\s+\S*$/, "") + "…");
+  const id = `og-clamp-${++clampSeq}`;
+  const p = parent.createEl("p", { cls, text, attr: { id } });
+  const lines = text.split("\n").length;
+  if (text.length <= SHORT && lines <= 5) return;
+  p.addClass("og-clamp");
+  const btn = parent.createEl("button", { cls: "og-link-btn og-clamp-toggle", attr: { type: "button", "aria-expanded": "false", "aria-controls": id } });
+  const paint = (open: boolean) => {
+    p.toggleClass("is-open", open);
     btn.setText(open ? t("feed.less") : t("feed.more"));
     btn.setAttribute("aria-expanded", String(open));
   };
-  btn.addEventListener("click", () => { open = !open; paint(); });
-  paint();
+  btn.addEventListener("click", () => paint(btn.getAttribute("aria-expanded") !== "true"));
+  paint(false);
 }
 
 function sourceLine(parent: HTMLElement, item: { source_kind: FeedItem["source_kind"]; source_url: string | null; author?: string | null }): void {
@@ -54,7 +60,7 @@ function dateEl(parent: HTMLElement, iso: string, label?: string): void {
 export function feedCard(parent: HTMLElement, ctx: HubCtx, item: FeedItem, game: CatalogGame | undefined, opts: { showGame?: boolean } = {}): HTMLElement {
   const showGame = opts.showGame !== false;
   const name = game?.name ?? item.title ?? item.game_id;
-  const card = parent.createEl("article", { cls: `og-card og-feed-card og-feed-${item.kind}`, attr: { "aria-label": `${t(KIND_LABEL[item.kind])}: ${name}` } });
+  const card = parent.createEl("article", { cls: `og-card og-feed-card og-feed-${item.kind}`, attr: { "aria-label": `${t(KIND_LABEL[item.kind])}: ${name}`, tabindex: "-1", "data-key": item.key } });
   const head = card.createDiv({ cls: "og-feed-head" });
   if (showGame) {
     gameArt(head, { id: item.game_id, name, icon_url: game?.icon_url ?? null }, "og-feed-art", ctx.image);

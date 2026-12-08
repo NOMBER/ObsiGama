@@ -49,7 +49,7 @@ function mergeStats(best: Record<string, number> | null, stats: Record<string, n
   const out = new Map<string, number | string>();
   for (const [k, v] of Object.entries(best ?? {})) out.set(k, v);
   for (const [k, v] of Object.entries(stats ?? {})) if (!out.has(k)) out.set(k, v);
-  return [...out.entries()].slice(0, 12);
+  return [...out.entries()];
 }
 
 export async function loadGameProgress(ctx: HubCtx, g: CatalogGame, online: boolean): Promise<GameProgress | null> {

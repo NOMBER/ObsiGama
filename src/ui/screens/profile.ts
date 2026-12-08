@@ -1,7 +1,8 @@
 // Profiles (mine and other players'): header, friend buttons, counters, badges, games, achievements, friends,
 // activity, and for my own profile the edit form (nickname, display name, bio, avatar, privacy, review visibility).
 // One get_profile request (cached 60 s); privacy is enforced by the server (restricted profiles show only the head).
-import type { Profile, ReviewItem } from "../../backend";
+import type { Profile, ProfileGame, ReviewItem } from "../../backend";
+import { renderStats, statEntries } from "../stat-view";
 import { PLATFORM_NAME } from "../../brand";
 import { t, tn } from "../../i18n";
 import { isStale } from "../../session-epoch";
@@ -10,7 +11,6 @@ import { setIcon } from "obsidian";
 import { button, emptyState, fmtDuration, fmtNumber, gameArt, picture, progressBar, section, statTile } from "../components";
 import type { HubCtx } from "../context";
 import { activityText, friendMsg } from "../text";
-import { statLabel } from "../game-stats";
 import { feedCard } from "../feed-card";
 import { reviewToItem } from "../feed-model";
 
@@ -50,8 +50,6 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     statTile(stats, fmtNumber(p.counts.friends), t("profile.friends"), "users");
   }
 
-  renderShowcase(el, ctx, p);
-
   if (p.badges?.length) {
     const s = section(el, t("profile.badges"));
     const row = s.createDiv({ cls: "og-badges" });
@@ -64,37 +62,44 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     }
   }
 
+  renderShowcase(el, ctx, p);
+
   if (p.games?.length) {
+    const names = await ctx.data.statNames(p.games.filter((g) => g.stats || g.best).map((g) => g.game_id));
+    if (!ctx.alive()) return;
     const s = section(el, t("profile.games"));
-    const list = s.createDiv({ cls: "og-list", attr: { role: "list" } });
-    for (const g of p.games) {
-      const row = list.createDiv({ cls: "og-row", attr: { role: "listitem" } });
-      gameArt(row, { id: g.game_id, name: g.name, icon_url: g.icon_url }, "og-row-img", ctx.image);
-      const i = row.createDiv({ cls: "og-row-info" });
-      const nm = i.createEl("button", { cls: "og-row-name", text: g.name, attr: { type: "button" } });
-      nm.addEventListener("click", () => ctx.go({ section: "game", gameId: g.game_id, gameTab: "about" }));
-      i.createDiv({ cls: "og-muted", text: `${tn("lib.runs", g.runs)} · ${fmtDuration(g.playtime_ms)}${g.last_played_at ? " · " + fromNow(g.last_played_at) : ""}` });
-      const stats = Object.entries({ ...(g.best ?? {}), ...(g.stats ?? {}) }).slice(0, 6);
-      if (stats.length) {
-        const dl = i.createDiv({ cls: "og-kv" });
-        for (const [k, v] of stats) { dl.createSpan({ cls: "og-muted", text: statLabel(k) }); dl.createSpan({ text: String(v) }); }
-      }
-      const ach = row.createDiv({ cls: "og-row-ach" });
-      if (g.achievements_total) {
-        ach.createDiv({ cls: "og-muted", text: t("ach.count", { n: g.achievements, total: g.achievements_total }) });
-        progressBar(ach, g.achievements, g.achievements_total);
-      }
-    }
+    const list = s.createDiv({ cls: "og-pgames", attr: { role: "list" } });
+    for (const g of p.games) gameCard(list, ctx, g, names.get(g.game_id));
   }
 
   if (p.recent_achievements?.length) {
     const s = section(el, t("profile.recentAchievements"));
-    const list = s.createDiv({ cls: "og-feed", attr: { role: "list" } });
-    for (const a of p.recent_achievements) {
+    const item = (list: HTMLElement, a: (typeof p.recent_achievements)[number]) => {
       const r = list.createDiv({ cls: "og-feed-item", attr: { role: "listitem" } });
       r.createSpan({ cls: "og-feed-icon", text: a.icon ?? "🏆", attr: { "aria-hidden": "true" } });
       r.createSpan({ cls: "og-feed-text", text: a.name });
-      r.createSpan({ cls: "og-muted", text: fromNow(a.unlocked_at) });
+      r.createSpan({ cls: "og-muted og-feed-when", text: fromNow(a.unlocked_at) });
+    };
+    const first = s.createDiv({ cls: "og-feed", attr: { role: "list" } });
+    for (const a of p.recent_achievements.slice(0, ACH_SHOWN)) item(first, a);
+    if (p.recent_achievements.length > ACH_SHOWN) {
+      const more = s.createEl("details", { cls: "og-more-list" });
+      more.createEl("summary", { text: t("profile.allAchievements", { n: p.recent_achievements.length }) });
+      const rest = more.createDiv({ cls: "og-feed", attr: { role: "list" } });
+      for (const a of p.recent_achievements.slice(ACH_SHOWN)) item(rest, a);
+    }
+  }
+
+  await renderUserReviews(el, ctx, p, false);
+  if (!ctx.alive()) return;
+
+  if (p.activity?.length) {
+    const s = section(el, t("profile.activity"));
+    const list = s.createDiv({ cls: "og-feed", attr: { role: "list" } });
+    for (const a of p.activity) {
+      const r = list.createDiv({ cls: "og-feed-item", attr: { role: "listitem" } });
+      r.createSpan({ cls: "og-feed-text", text: activityText(a) });
+      r.createSpan({ cls: "og-muted og-feed-when", text: fromNow(a.created_at) });
     }
   }
 
@@ -109,20 +114,13 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     }
   }
 
-  if (p.activity?.length) {
-    const s = section(el, t("profile.activity"));
-    const list = s.createDiv({ cls: "og-feed", attr: { role: "list" } });
-    for (const a of p.activity) {
-      const r = list.createDiv({ cls: "og-feed-item", attr: { role: "listitem" } });
-      r.createSpan({ cls: "og-feed-text", text: activityText(a) });
-      r.createSpan({ cls: "og-muted", text: fromNow(a.created_at) });
-    }
+  if (!p.games?.length && !p.recent_achievements?.length && !p.activity?.length && !p.badges?.length) {
+    emptyState(el, { icon: "gamepad-2", title: p.relation === "self" ? t("profile.emptySelf") : t("profile.empty") });
   }
-
-  await renderUserReviews(el, ctx, p, false);
-  if (!ctx.alive()) return;
   if (p.relation === "self") renderEdit(el, ctx, p, head);
 }
+
+const ACH_SHOWN = 6;
 
 const reviewsUi = new Map<string, { stamp: number; rows: ReviewItem[]; more: boolean }>();
 const REVIEWS_PAGE = 10;
@@ -185,6 +183,27 @@ async function renderLevel(el: HTMLElement, ctx: HubCtx, p: Profile): Promise<vo
   txt.createDiv({ cls: "og-label", text: t("level.n", { n: lv.level }) });
   txt.createDiv({ cls: "og-muted", text: lv.max ? t("level.max", { xp: fmtNumber(lv.xp) }) : t("level.xp", { into: fmtNumber(lv.into), need: fmtNumber(lv.need), xp: fmtNumber(lv.xp) }) });
   if (!lv.max) progressBar(txt, lv.into, lv.need);
+}
+
+/** One game on a profile: icon + name, runs and play time, achievement progress, key stats, the rest under "More". */
+function gameCard(list: HTMLElement, ctx: HubCtx, g: ProfileGame, names: Map<string, string> | undefined): void {
+  const card = list.createDiv({ cls: "og-card og-pgame", attr: { role: "listitem" } });
+  const head = card.createDiv({ cls: "og-pgame-head" });
+  gameArt(head, { id: g.game_id, name: g.name, icon_url: g.icon_url }, "og-pgame-art", ctx.image);
+  const info = head.createDiv({ cls: "og-pgame-info" });
+  info.createEl("h3", { cls: "og-pgame-name", text: g.name, attr: { title: g.name } });
+  const meta = [tn("lib.runs", g.runs), fmtDuration(g.playtime_ms), g.last_played_at ? t("profile.lastPlayed", { when: fromNow(g.last_played_at) }) : t("profile.notPlayed")];
+  info.createDiv({ cls: "og-muted og-pgame-meta", text: meta.join(" · ") });
+  button(head, {
+    text: t("profile.openGame"), cls: "og-btn-sm og-pgame-open", icon: "arrow-right",
+    onClick: () => ctx.go({ section: "game", gameId: g.game_id, gameTab: "about" }),
+  }).setAttribute("aria-label", `${t("profile.openGame")}: ${g.name}`);
+  if (g.achievements_total) {
+    const ach = card.createDiv({ cls: "og-pgame-ach" });
+    ach.createDiv({ cls: "og-muted", text: t("ach.count", { n: g.achievements, total: g.achievements_total }) });
+    progressBar(ach, g.achievements, g.achievements_total);
+  }
+  renderStats(card, statEntries(g.best, g.stats, names, { runs: g.runs, playtime_ms: g.playtime_ms }));
 }
 
 /** Up to three most-played games and the newest achievements, from the same get_profile answer. */

@@ -18,17 +18,19 @@ export interface NewsUiState {
   next: FeedCursor | null;
   /** the query + data stamp the items belong to */
   loadedFor: string;
+  /** after "Load more": the first new card gets the focus (keyboard users continue where the new items start) */
+  focusKey: string | null;
 }
 
-export const newsUi: NewsUiState = { query: { type: "all", friends: false, library: false }, items: [], next: null, loadedFor: "" };
+export const newsUi: NewsUiState = { query: { type: "all", friends: false, library: false }, items: [], next: null, loadedFor: "", focusKey: null };
 
 export function resetNewsUi(): void {
   newsUi.query = { type: "all", friends: false, library: false };
-  newsUi.items = []; newsUi.next = null; newsUi.loadedFor = "";
+  newsUi.items = []; newsUi.next = null; newsUi.loadedFor = ""; newsUi.focusKey = null;
 }
 
 export function toggleChip(parent: HTMLElement, label: string, icon: string, on: boolean, onChange: (on: boolean) => void): HTMLButtonElement {
-  const b = parent.createEl("button", { cls: "og-chip" + (on ? " is-on" : ""), attr: { type: "button", "aria-pressed": String(on) } });
+  const b = parent.createEl("button", { cls: "og-chip" + (on ? " is-on" : ""), attr: { type: "button", "aria-pressed": String(on), "data-fk": "chip|" + label } });
   setIcon(b.createSpan({ cls: "og-chip-icon", attr: { "aria-hidden": "true" } }), on ? "check" : icon);
   b.createSpan({ text: label });
   b.addEventListener("click", () => onChange(!on));
@@ -78,7 +80,17 @@ export async function renderNews(el: HTMLElement, ctx: HubCtx): Promise<void> {
     emptyState(list, { icon: "newspaper", title: t(emptyKey(q)), body: ctx.data.newsAvailable() ? undefined : t("feed.emptyV7") });
     return;
   }
-  for (const i of newsUi.items) feedCard(list, ctx, i, games.get(i.game_id));
+  newsUi.items.forEach((i, n) => {
+    const card = feedCard(list, ctx, i, games.get(i.game_id));
+    card.setAttribute("aria-posinset", String(n + 1));
+    card.setAttribute("aria-setsize", newsUi.next ? "-1" : String(newsUi.items.length));
+  });
+  feedKeys(list);
+  if (newsUi.focusKey) {
+    const key = newsUi.focusKey;
+    newsUi.focusKey = null;
+    Array.from(list.querySelectorAll<HTMLElement>(".og-feed-card")).find((c) => c.dataset.key === key)?.focus();
+  }
   if (newsUi.next) {
     const more = button(el, {
       text: t("feed.loadMore"), cls: "og-more",
@@ -89,7 +101,9 @@ export async function renderNews(el: HTMLElement, ctx: HubCtx): Promise<void> {
           const cur = newsUi.next;
           const pg = await ctx.data.feedPage(q, cur);
           if (newsUi.loadedFor !== key || newsUi.next !== cur) return; // the filter or the account changed meanwhile
-          newsUi.items = mergePages(newsUi.items, pg.items);
+          const merged = mergePages(newsUi.items, pg.items);
+          newsUi.focusKey = merged[newsUi.items.length]?.key ?? null;
+          newsUi.items = merged;
           newsUi.next = pg.next;
           ctx.rerender();
         } catch (e) { more.disabled = false; if (!isStale(e)) ctx.notify((e as Error).message); }
@@ -97,6 +111,19 @@ export async function renderNews(el: HTMLElement, ctx: HubCtx): Promise<void> {
       },
     });
   }
+}
+
+/** WAI-ARIA feed keys: Page Down / Page Up move between cards (each card is focusable with tabindex -1). */
+export function feedKeys(list: HTMLElement): void {
+  list.addEventListener("keydown", (ev) => {
+    if (ev.key !== "PageDown" && ev.key !== "PageUp") return;
+    const cards = Array.from(list.querySelectorAll<HTMLElement>(":scope > .og-feed-card"));
+    const cur = cards.findIndex((c) => c.contains(activeDocument.activeElement));
+    const next = cards[Math.max(0, Math.min(cards.length - 1, cur + (ev.key === "PageDown" ? 1 : -1)))];
+    if (!next) return;
+    ev.preventDefault();
+    next.focus();
+  });
 }
 
 /** Dashboard block: the three newest items of the default feed (same cached page as News). Silent on errors. */

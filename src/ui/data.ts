@@ -1,6 +1,8 @@
 // Data loading for the hub screens, separate from rendering. Wraps Backend with the Stage I RequestCache (TTL, LRU,
 // in-flight dedupe, per-key generations) scoped to server + account, and keeps the offline cache file up to date.
 // Screens ask only for what they show, so a hidden section never causes a request.
+import type { StatNames } from "./stat-view";
+import { isStale } from "../session-epoch";
 import type { AchievementDef, LeaderboardDef, LeaderboardRow, Backend, CatalogGame, FriendRow, GameReviews, Profile, ReviewCursor } from "../backend";
 import { parseLevels, type LevelInfo } from "../levels";
 import type { ReviewItem, ReviewKey } from "../backend";
@@ -23,7 +25,7 @@ export type ReviewPages = { gameId: string; pages: (GameReviews & { next: Review
 export type BackendLike = Pick<Backend,
   "status" | "serverInfo" | "catalog" | "libraryIds" | "profile" | "friends" | "gameReviewsPage"
   | "gameAchievements" | "myGameAchievements" | "levels" | "supports" | "reviewsPublic" | "gameLeaderboards" | "leaderboard"
-  | "reviewsList" | "feed" | "gameNews">;
+  | "reviewsList" | "feed" | "gameNews" | "statNames">;
 
 export interface GameAchievements {
   defs: AchievementDef[];
@@ -160,6 +162,22 @@ export class HubData {
       st.signedIn ? this.cache.get("my-ach:" + gameId, () => this.backend.myGameAchievements(gameId)) : Promise.resolve([]),
     ]);
     return { defs, mine: new Map(mine.map((r) => [r.ach_id, r.unlocked_at])) };
+  }
+
+  /** Stat names of these games from their manifests (cached 10 min). Labels only: on failure the raw keys are used. */
+  async statNames(gameIds: string[]): Promise<StatNames> {
+    const out: StatNames = new Map();
+    const ids = [...new Set(gameIds)].sort();
+    if (!ids.length) return out;
+    let rows: { game_id: string; stat_id: string; name: string }[] = [];
+    try { rows = await this.cache.get("statnames:" + ids.join(","), () => this.backend.statNames(ids), CATALOG_MS); }
+    catch (e) { if (isStale(e)) throw e; return out; }
+    for (const r of rows) {
+      let m = out.get(r.game_id);
+      if (!m) out.set(r.game_id, m = new Map<string, string>());
+      m.set(r.stat_id, r.name);
+    }
+    return out;
   }
 
   /** Leaderboards of a game (cached 10 min) — only asked when the Leaderboards tab is open. */

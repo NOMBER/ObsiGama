@@ -493,6 +493,18 @@ export class Backend {
     return (res.data ?? []) as AchievementDef[];
   }
 
+  /** Human-readable stat names from the games' manifests (stat_defs.name, public), for up to 50 games. */
+  async statNames(gameIds: string[]): Promise<{ game_id: string; stat_id: string; name: string }[]> {
+    const ids = [...new Set(gameIds)].filter((id) => GAME_ID.test(id)).slice(0, 50);
+    if (!ids.length) return [];
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("stat_defs")
+      .select("game_id, stat_id, name").in("game_id", ids).not("name", "is", null).limit(2000));
+    if (res.error) throw toError(res.error);
+    return ((res.data ?? []) as { game_id: unknown; stat_id: unknown; name: unknown }[])
+      .filter((r) => typeof r.game_id === "string" && typeof r.stat_id === "string" && typeof r.name === "string" && r.name.trim())
+      .map((r) => ({ game_id: r.game_id as string, stat_id: r.stat_id as string, name: (r.name as string).trim().slice(0, 80) }));
+  }
+
   /** My unlocked achievements in one game (RLS: only rows the viewer may see). */
   async myGameAchievements(gameId: string): Promise<{ ach_id: string; unlocked_at: string }[]> {
     const uid = this.requireUser();

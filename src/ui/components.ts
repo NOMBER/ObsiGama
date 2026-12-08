@@ -138,7 +138,7 @@ export function segmented<T extends string>(parent: HTMLElement, label: string, 
     const on = o.value === value;
     const b = g.createEl("button", {
       cls: "og-seg" + (on ? " is-active" : ""),
-      attr: { type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1" },
+      attr: { type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", "data-fk": `seg|${label}|${o.value}` },
     });
     if (o.icon) setIcon(b.createSpan({ cls: "og-btn-icon", attr: { "aria-hidden": "true" } }), o.icon);
     if (o.icon && !o.label) b.setAttribute("aria-label", o.value);

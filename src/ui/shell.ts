@@ -59,7 +59,7 @@ export function renderNav(parent: HTMLElement, ctx: HubCtx, o: ShellOpts): HTMLE
     const on = s === active;
     const b = list.createEl("button", {
       cls: "og-nav-item" + (on ? " is-active" : ""),
-      attr: { type: "button", role: "listitem", "data-section": s, "aria-label": t(NAV_LABEL[s]), title: t(NAV_LABEL[s]), tabindex: on || (!active && s === "home") ? "0" : "-1" },
+      attr: { type: "button", role: "listitem", "data-section": s, "data-fk": "nav|" + s, "aria-label": t(NAV_LABEL[s]), title: t(NAV_LABEL[s]), tabindex: on || (!active && s === "home") ? "0" : "-1" },
     });
     if (on) b.setAttribute("aria-current", "page");
     setIcon(b.createSpan({ cls: "og-nav-icon", attr: { "aria-hidden": "true" } }), NAV_ICON[s]);
