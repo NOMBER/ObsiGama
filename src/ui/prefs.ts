@@ -14,8 +14,8 @@ export interface ScopePrefs {
 export type LibraryView = "grid" | "list";
 export type LibrarySort = "recent" | "name" | "playtime" | "achievements" | "status";
 export type LibraryFilter = "all" | "installed" | "not-installed" | "favorites" | "hidden";
-export type CatalogSort = "featured" | "name" | "installed";
-export type CatalogFilter = "all" | "installed" | "not-installed" | "in-library";
+export type CatalogSort = "featured" | "name" | "installed" | "recent";
+export type CatalogFilter = "all" | "installed" | "not-installed" | "in-library" | "connected" | "open-source";
 
 export interface DevicePrefs {
   libraryView: LibraryView;
@@ -74,8 +74,8 @@ export function normalizePrefs(raw: unknown): UiPrefsData {
     libraryView: oneOf(d.libraryView, ["grid", "list"] as const, DEFAULT_DEVICE.libraryView),
     librarySort: oneOf(d.librarySort, ["recent", "name", "playtime", "achievements", "status"] as const, DEFAULT_DEVICE.librarySort),
     libraryFilter: oneOf(d.libraryFilter, ["all", "installed", "not-installed", "favorites", "hidden"] as const, DEFAULT_DEVICE.libraryFilter),
-    catalogSort: oneOf(d.catalogSort, ["featured", "name", "installed"] as const, DEFAULT_DEVICE.catalogSort),
-    catalogFilter: oneOf(d.catalogFilter, ["all", "installed", "not-installed", "in-library"] as const, DEFAULT_DEVICE.catalogFilter),
+    catalogSort: oneOf(d.catalogSort, ["featured", "name", "installed", "recent"] as const, DEFAULT_DEVICE.catalogSort),
+    catalogFilter: oneOf(d.catalogFilter, ["all", "installed", "not-installed", "in-library", "connected", "open-source"] as const, DEFAULT_DEVICE.catalogFilter),
     navCollapsed: d.navCollapsed === true,
   };
   if (r.scopes && typeof r.scopes === "object") {

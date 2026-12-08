@@ -44,7 +44,7 @@ export function iconButton(parent: HTMLElement, icon: string, label: string, onC
 export function hueOf(id: string): number {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return h % 8;
+  return (h % 7) + 1; // og-hue-1 … og-hue-7
 }
 
 export function initials(name: string): string {

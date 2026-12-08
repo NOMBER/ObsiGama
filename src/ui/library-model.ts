@@ -212,17 +212,23 @@ export interface CatalogEntry {
 export function queryCatalog(
   games: CatalogGame[], q: { search: string; sort: CatalogSort; filter: CatalogFilter },
   state: (pluginId: string) => { installed: boolean; enabled: boolean }, owned: Set<string>,
+  extra: { linked?: (gameId: string) => boolean; recent?: Record<string, number> } = {},
 ): CatalogEntry[] {
+  const recent = extra.recent ?? {};
   const entries = games.map((g, i) => ({ game: g, status: statusOf(state(g.plugin_id)), owned: owned.has(g.id), i }));
   const f = entries.filter((e) => {
     if (q.filter === "installed") return e.status !== "not-installed";
     if (q.filter === "not-installed") return e.status === "not-installed";
     if (q.filter === "in-library") return e.owned;
+    // "categories" come only from real metadata: a source repository, or the game being connected in this vault
+    if (q.filter === "open-source") return !!e.game.repo_url;
+    if (q.filter === "connected") return e.status !== "not-installed" && !!extra.linked?.(e.game.id);
     return true;
   }).filter((e) => matches(e.game, q.search));
   const sorted = f.sort((a, b) => {
     if (q.sort === "name") return a.game.name.localeCompare(b.game.name) || a.game.id.localeCompare(b.game.id);
     if (q.sort === "installed") return STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.i - b.i;
+    if (q.sort === "recent") return (recent[b.game.id] ?? 0) - (recent[a.game.id] ?? 0) || a.i - b.i;
     return a.i - b.i; // server order ("featured")
   });
   return sorted.map(({ game, status, owned: o }) => ({ game, status, owned: o }));

@@ -63,6 +63,7 @@ export async function renderCatalog(el: HTMLElement, ctx: HubCtx): Promise<void>
   searchField(bar, { value: catalogUi.search, placeholder: t("cat.search"), label: t("cat.search"), onInput: (q) => { catalogUi.search = q; draw(); } });
   select<CatalogSort>(bar, t("lib.sort"), [
     { value: "featured", label: t("sort.featured") }, { value: "name", label: t("sort.name") }, { value: "installed", label: t("sort.status") },
+    { value: "recent", label: t("sort.recent") },
   ], dev.catalogSort, (v) => { ctx.prefs.setDevice({ catalogSort: v }); draw(); });
   const filters = el.createDiv({ cls: "og-filters" });
   const fOpts: { value: CatalogFilter; label: string }[] = [
@@ -70,14 +71,18 @@ export async function renderCatalog(el: HTMLElement, ctx: HubCtx): Promise<void>
     { value: "not-installed", label: t("filter.notInstalled") },
   ];
   if (st.signedIn) fOpts.push({ value: "in-library", label: t("filter.inLibrary") });
-  const filter = !st.signedIn && dev.catalogFilter === "in-library" ? "all" : dev.catalogFilter;
+  // only offered when at least one game has the metadata, so a filter never leads to an always-empty list
+  if (cat.games.some((g) => ctx.pluginState(g.plugin_id).installed && ctx.isLinked(g.id))) fOpts.push({ value: "connected", label: t("filter.connected") });
+  if (cat.games.some((g) => !!g.repo_url)) fOpts.push({ value: "open-source", label: t("filter.openSource") });
+  const filter = fOpts.some((o) => o.value === dev.catalogFilter) ? dev.catalogFilter : "all";
   segmented(filters, t("lib.filter"), fOpts, filter, (v) => { ctx.prefs.setDevice({ catalogFilter: v }); ctx.rerender(); });
   const summary = el.createDiv({ cls: "og-muted og-summary", attr: { "aria-live": "polite" } });
   const results = el.createDiv({ cls: "og-results" });
   let limit = PAGE;
   const draw = () => {
     results.empty();
-    const list = queryCatalog(cat.games, { search: catalogUi.search, sort: ctx.prefs.device.catalogSort, filter }, (pid) => ctx.pluginState(pid), owned);
+    const list = queryCatalog(cat.games, { search: catalogUi.search, sort: ctx.prefs.device.catalogSort, filter }, (pid) => ctx.pluginState(pid), owned,
+      { linked: (id) => ctx.isLinked(id), recent: ctx.prefs.scope(ctx.scopeKey()).recent });
     summary.setText(tn("cat.shown", list.length));
     if (!list.length) { emptyState(results, { icon: "search-x", title: t("lib.noMatch"), body: catalogUi.search ? t("lib.noMatchSearch", { q: catalogUi.search }) : t("lib.noMatchFilter") }); return; }
     const grid = results.createDiv({ cls: "og-grid og-grid-wide" });
