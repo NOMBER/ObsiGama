@@ -11,6 +11,7 @@ on:
       - stage-1-reliability-security
       - stage-2-global-redesign
       - stage-3-game-pages-profiles
+      - stage-4-news-community
 
 permissions:
   contents: read

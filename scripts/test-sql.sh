@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Applies the migrations to scratch databases with a Supabase stub and runs the SQL tests:
 #   1. fresh install: every migration, then supabase/tests/smoke.sql and supabase/tests/stage1.sql
+#   3. drafts v8 and v9 (PENDING) on scratch copies only, with rollback and re-apply
 #   2. upgrade path (like production): migrations 1-6, smoke data, then migration 7 on top, then stage1.sql
 # Needs a running Postgres 15+; set PGHOST/PGPORT/PGUSER (superuser) as usual.
 # Never point this at production: it drops and recreates $TEST_DB and $TEST_DB_upgrade.
@@ -37,6 +38,37 @@ psql -v ON_ERROR_STOP=1 -q -At -d "$DB" -c "select server_info() ->> 'schema'" |
 psql -v ON_ERROR_STOP=1 -q -At -d "$DB" -c "select to_regprocedure('public.get_levels(uuid[])') is null" | grep -qx t || { echo "v8 rollback left get_levels"; exit 1; }
 run "$DB" supabase/drafts/20261208100000_v8_levels.sql >/dev/null   # applying again after a rollback works
 echo "v8 draft: tests, rollback and re-apply ok"
+
+echo "== DRAFT migration v9 (news & feed) on v7 + v8 ($DB)"
+V9=supabase/drafts/20261209100000_v9_news_community.sql
+V9RB=supabase/drafts/20261209100000_v9_news_community_rollback.sql
+info() { psql -v ON_ERROR_STOP=1 -q -At -d "$1" -c "select (server_info() ->> 'schema') || ' ' || (server_info() -> 'features')::text"; }
+run "$DB" "$V9" >/dev/null
+run "$DB" supabase/tests/v9_news.sql
+run "$DB" "$V9RB" >/dev/null
+info "$DB" | grep -q '^8 .*"levels"' || { echo "v9 rollback did not restore schema 8 with levels"; exit 1; }
+psql -v ON_ERROR_STOP=1 -q -At -d "$DB" -c "select to_regclass('public.game_news') is null and to_regprocedure('public.get_feed(text[],boolean,boolean,integer,timestamptz,text)') is null" | grep -qx t || { echo "v9 rollback left objects"; exit 1; }
+run "$DB" "$V9" >/dev/null && run "$DB" "$V9" >/dev/null   # re-apply after a rollback, and twice in a row
+run "$DB" supabase/tests/v9_news.sql >/dev/null
+echo "v9 draft on v7+v8: tests, rollback and re-apply ok"
+
+echo "== DRAFT migration v9 on v7 alone (${DB}_upgrade, the production-like database)"
+run "${DB}_upgrade" "$V9" >/dev/null
+info "${DB}_upgrade" | grep -q '^9 ' || { echo "v9 on v7: schema is not 9"; exit 1; }
+info "${DB}_upgrade" | grep -q '"levels"' && { echo "v9 on v7 must not announce levels"; exit 1; }
+run "${DB}_upgrade" supabase/tests/v9_news.sql
+run "${DB}_upgrade" "$V9RB" >/dev/null
+info "${DB}_upgrade" | grep -q '^7 ' || { echo "v9 rollback on v7 did not restore schema 7"; exit 1; }
+# documented order: v8 applied after v9 hides "news" until v9 is applied again
+run "${DB}_upgrade" "$V9" >/dev/null
+run "${DB}_upgrade" supabase/drafts/20261208100000_v8_levels.sql >/dev/null
+info "${DB}_upgrade" | grep -q '"news"' && { echo "expected v8 to replace server_info"; exit 1; }
+run "${DB}_upgrade" "$V9" >/dev/null
+info "${DB}_upgrade" | grep -q '^9 .*"levels".*"news"' || { echo "re-applying v9 after v8 did not list levels + news"; exit 1; }
+run "${DB}_upgrade" "$V9RB" >/dev/null
+run "${DB}_upgrade" supabase/drafts/20261208100000_v8_levels_rollback.sql >/dev/null
+info "${DB}_upgrade" | grep -q '^7 ' || { echo "rolling back v9 and v8 did not restore schema 7"; exit 1; }
+echo "v9 draft on v7 alone: tests, rollback, order with v8 ok"
 
 echo "== rollback of migration 7 (${DB}_upgrade)"
 run "${DB}_upgrade" supabase/tests/stage1_rollback.sql
