@@ -478,3 +478,51 @@
 .og-hub .og-lb-player { display: inline-flex; align-items: center; gap: var(--og-space-2); background: none; border: none; box-shadow: none; padding: 0; height: auto; color: var(--og-text); cursor: pointer; }
 .og-hub .og-lb-player:hover span { text-decoration: underline; }
 .og-lb th:last-child { text-align: right; }
+
+/* ---------- Stage IV-A: news & community feed ---------- */
+.og-feed-bar { flex-wrap: wrap; }
+.og-chips { display: flex; flex-wrap: wrap; gap: var(--og-space-2); }
+.og-hub .og-chip { display: inline-flex; align-items: center; gap: var(--og-space-1); min-height: 30px; padding: 0 var(--og-space-3); border-radius: var(--og-radius-pill); border: 1px solid var(--og-border); background: var(--og-surface); color: var(--og-text); font-size: var(--og-fs-sm); cursor: pointer; box-shadow: none; }
+.og-hub .og-chip:hover { background: var(--og-surface-2); }
+.og-hub .og-chip.is-on { background: var(--og-accent); border-color: var(--og-accent); color: var(--og-on-accent); }
+.og-chip-icon { display: inline-flex; }
+.og-chip-icon svg { width: 14px; height: 14px; }
+.og-feed-hint { font-size: var(--og-fs-xs); margin: var(--og-space-1) 0 var(--og-space-2); }
+.og-feed-list { display: flex; flex-direction: column; gap: var(--og-space-3); }
+.og-feed-card { display: flex; flex-direction: column; gap: var(--og-space-2); }
+.og-feed-card:focus-within { border-color: var(--og-accent-soft); }
+.og-feed-head { display: flex; gap: var(--og-space-3); align-items: center; min-width: 0; }
+.og-feed-art { width: 36px; height: 36px; border-radius: var(--og-radius-s); object-fit: cover; flex: none; font-size: 13px; }
+.og-feed-meta { flex: 1; min-width: 0; }
+.og-feed-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--og-space-2); min-width: 0; }
+.og-pill-icon { display: inline-flex; }
+.og-pill-icon svg { width: 12px; height: 12px; }
+.og-feed-kind { font-weight: var(--og-fw-semi); }
+.og-kind-new-game { color: var(--og-accent-soft); }
+.og-kind-update { color: var(--og-success); }
+.og-kind-patch-notes { color: var(--og-warning); }
+.og-kind-announcement { color: var(--og-accent-soft); }
+.og-hub .og-feed-game { background: none; border: none; box-shadow: none; padding: 0; height: auto; font-weight: var(--og-fw-semi); color: var(--og-text); cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-hub .og-feed-game:hover { text-decoration: underline; }
+.og-feed-date { font-size: var(--og-fs-xs); margin-left: auto; }
+.og-hub .og-feed-title { margin: 0; font-size: var(--og-fs-md); font-weight: var(--og-fw-bold); display: flex; flex-wrap: wrap; gap: var(--og-space-2); align-items: center; }
+.og-version { font-variant-numeric: tabular-nums; }
+.og-feed-summary { margin: 0; color: var(--og-text-muted); }
+.og-feed-author { display: flex; flex-wrap: wrap; align-items: center; gap: var(--og-space-2); }
+.og-hub .og-feed-user { display: inline-flex; align-items: center; gap: var(--og-space-2); background: none; border: none; box-shadow: none; padding: 0; height: auto; color: var(--og-text); cursor: pointer; }
+.og-hub .og-feed-user:hover span { text-decoration: underline; }
+.og-feed-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--og-fs-xs); color: var(--og-text-muted); }
+.og-feed-source-icon { display: inline-flex; color: var(--og-accent-soft); }
+.og-feed-source-icon svg { width: 13px; height: 13px; }
+.og-feed-links { display: flex; flex-wrap: wrap; gap: var(--og-space-2); align-items: center; }
+.og-feed-card .og-prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.og-feed-compact .og-feed-card { padding: var(--og-space-2) var(--og-space-3); }
+.og-home-news { margin-top: var(--og-space-4); }
+.og-latest-version { display: flex; flex-direction: column; gap: 2px; margin-bottom: var(--og-space-3); }
+.og-latest-num { font-size: var(--og-fs-xl); font-weight: var(--og-fw-bold); font-variant-numeric: tabular-nums; }
+.og-news-form { display: flex; flex-direction: column; gap: var(--og-space-2); margin-bottom: var(--og-space-3); }
+.og-news-form summary { cursor: pointer; font-weight: var(--og-fw-semi); }
+.og-news-form[open] { gap: var(--og-space-3); }
+.og-rev-scope { margin-bottom: var(--og-space-3); }
+.og-hub.og-size-compact .og-feed-date { margin-left: 0; width: 100%; }
+.og-hub.og-size-compact .og-feed-art { width: 28px; height: 28px; }

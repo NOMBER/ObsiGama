@@ -3,6 +3,7 @@
 // Account isolation: every backend status change that changes the account or the server re-scopes the cache,
 // wipes the auth form, resets the route and the back stack, and bumps the render sequence (stale renders stop).
 import { leaderboardUi } from "../ui/leaderboard";
+import { renderNews, resetNewsUi } from "../ui/screens/news";
 import { ItemView, Notice, type WorkspaceLeaf } from "obsidian";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame } from "../backend";
@@ -26,7 +27,7 @@ import { renderAuth } from "../ui/screens/auth";
 import { catalogUi, renderCatalog } from "../ui/screens/catalog";
 import { renderDashboard } from "../ui/screens/dashboard";
 import { renderFriends } from "../ui/screens/friends";
-import { renderGame } from "../ui/screens/game";
+import { renderGame, reviewScopeUi } from "../ui/screens/game";
 import { libraryUi, renderLibrary } from "../ui/screens/library";
 import { renderBell, renderNotifications } from "../ui/screens/notifications";
 import { renderProfile } from "../ui/screens/profile";
@@ -113,6 +114,8 @@ export class HubView extends ItemView {
         libraryUi.search = "";
         catalogUi.search = "";
         leaderboardUi.clear();
+        resetNewsUi();
+        reviewScopeUi.friends = false;
       }
       this.notices.items = [];
       this.notices.unread = 0;
@@ -247,6 +250,7 @@ export class HubView extends ItemView {
     try {
       switch (route.section) {
         case "home": await renderDashboard(content, ctx); break;
+        case "news": await renderNews(content, ctx); break;
         case "library": await renderLibrary(content, ctx); break;
         case "catalog": await renderCatalog(content, ctx); break;
         case "friends": await renderFriends(content, ctx); break;

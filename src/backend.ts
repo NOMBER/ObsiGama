@@ -35,6 +35,8 @@ export interface CatalogGame {
   icon_url: string | null;
   launch_command: string | null;
   in_store: boolean;
+  /** when the game was added to the catalog (games.created_at, since migration 1); null in the bundled list */
+  created_at?: string | null;
   /** slots for a later server column (not selected today; the page shows them only when present and trusted) */
   cover_url?: string | null;
   screenshots?: string[] | null;
@@ -124,6 +126,38 @@ export interface Profile {
   activity?: { kind: string; game_id: string | null; ref: string | null; payload: Record<string, unknown>; created_at: string; friend: string | null }[];
 }
 
+export interface ReviewItem {
+  user_id: string;
+  game_id: string;
+  recommend: boolean;
+  body: string | null;
+  created_at: string;
+  updated_at: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+}
+export interface ReviewKey { at: string; user?: string; game?: string }
+export interface ReviewListQuery { gameId?: string; authorId?: string; userIds?: string[]; gameIds?: string[]; before?: ReviewKey | null; limit?: number }
+export interface NewsInput {
+  id?: number | null; gameId: string; kind: "update" | "patch_notes" | "announcement"; title: string; summary: string; body: string;
+  version?: string | null; sourceUrl: string; sourceKind: "owner" | "developer" | "github_release"; publishedAt?: string | null;
+}
+interface RawReview {
+  user_id: string; game_id: string; rating: number; body: string | null; created_at: string; updated_at: string;
+  profiles: { username: string; display_name: string | null; avatar_url: string | null } | { username: string; display_name: string | null; avatar_url: string | null }[] | null;
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GAME_ID = /^[a-z0-9][a-z0-9-]{2,39}$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:?\d{2})?$/;
+function fromRawReview(r: RawReview): ReviewItem {
+  const p = Array.isArray(r.profiles) ? r.profiles[0] : r.profiles;
+  return {
+    user_id: r.user_id, game_id: r.game_id, recommend: r.rating === 5, body: r.body, created_at: r.created_at, updated_at: r.updated_at,
+    username: p?.username ?? "?", display_name: p?.display_name ?? null, avatar_url: p?.avatar_url ?? null,
+  };
+}
+
 export interface LeaderboardDef { lb_id: string; name: string | null; sort: "asc" | "desc" }
 export interface LeaderboardRow { rank: number; user_id: string; username: string; avatar_url: string | null; value: number; achieved_at: string }
 
@@ -202,6 +236,7 @@ export class Backend {
         if (sd.session?.user.id !== this.session?.user.id) this.epoch.bump();
         this.session = sd.session;
         if (this.session) { await this.loadUsername(); void this.probeServer(); }
+        else if (this.settings().online) void this.probeServer(); // guests too: the feed and levels depend on server features
       } catch (e) {
         console.warn(`[${PLATFORM_NAME}] session restore failed`, e);
       }
@@ -415,13 +450,14 @@ export class Backend {
   // ---------- reads ----------
   async catalog(): Promise<CatalogGame[]> {
     const { data, error } = await this.epoch.guard(this.sb().from("games")
-      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store").eq("status", "listed").order("sort_order").order("name"));
+      .select("id, plugin_id, name, description, repo_url, icon_url, launch_command, in_store, created_at").eq("status", "listed").order("sort_order").order("name"));
     if (error) throw error;
     const rows = (data ?? []) as CatalogGame[];
     return rows.map((g) => ({
       ...g,
       launch_command: g.launch_command ?? null,
       in_store: !!g.in_store,
+      created_at: typeof g.created_at === "string" ? g.created_at : null,
     }));
   }
   async profile(username: string): Promise<Profile | null> {
@@ -477,6 +513,58 @@ export class Backend {
   /** All-time top of one leaderboard (existing get_leaderboard: privacy by can_view, flagged scores left out). */
   async leaderboard(gameId: string, lbId: string, limit = 100): Promise<LeaderboardRow[]> {
     return (await this.rpcRead<LeaderboardRow[] | null>("get_leaderboard", { p_game_id: gameId, p_lb_id: lbId, p_limit: limit })) ?? [];
+  }
+
+  /**
+   * Visible reviews, newest first (v7: direct read of `reviews`; RLS "reviews visible" = can_view_reviews, the same
+   * rule as the review RPCs, so nothing hidden can come back). Keyset paging by (updated_at, user_id, game_id).
+   */
+  async reviewsList(q: ReviewListQuery): Promise<ReviewItem[]> {
+    const limit = Math.min(Math.max(q.limit ?? 20, 1), 50);
+    let b = this.sb().from("reviews")
+      .select("user_id, game_id, rating, body, created_at, updated_at, profiles(username, display_name, avatar_url)");
+    if (q.gameId) { if (!GAME_ID.test(q.gameId)) return []; b = b.eq("game_id", q.gameId); }
+    if (q.authorId) { if (!UUID.test(q.authorId)) return []; b = b.eq("user_id", q.authorId); }
+    if (q.userIds) { const ids = q.userIds.filter((x) => UUID.test(x)).slice(0, 200); if (!ids.length) return []; b = b.in("user_id", ids); }
+    if (q.gameIds) { const ids = q.gameIds.filter((x) => GAME_ID.test(x)).slice(0, 500); if (!ids.length) return []; b = b.in("game_id", ids); }
+    const c = q.before;
+    if (c) {
+      if (!ISO.test(c.at)) return [];
+      const at = `"${c.at}"`;
+      if (c.user && c.game && UUID.test(c.user) && GAME_ID.test(c.game)) {
+        b = b.or(`updated_at.lt.${at},and(updated_at.eq.${at},user_id.lt.${c.user}),and(updated_at.eq.${at},user_id.eq.${c.user},game_id.lt.${c.game})`);
+      } else b = b.lt("updated_at", c.at);
+    }
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(b
+      .order("updated_at", { ascending: false }).order("user_id", { ascending: false }).order("game_id", { ascending: false }).limit(limit));
+    if (res.error) throw toError(res.error);
+    return ((res.data ?? []) as RawReview[]).map(fromRawReview);
+  }
+
+  /** Unified feed (draft migration v9). Never called unless server_info() lists "news". */
+  async feed(q: { types: string[]; friends: boolean; library: boolean; limit: number; before: { at: string; key: string } | null }): Promise<unknown> {
+    if (!this.supports("news")) return null;
+    return this.rpcRead<unknown>("get_feed", {
+      p_types: q.types, p_friends: q.friends, p_library: q.library, p_limit: q.limit,
+      p_before_at: q.before?.at ?? null, p_before_key: q.before?.key ?? null,
+    });
+  }
+
+  /** One game's official news (draft v9) with can_publish for the caller. */
+  async gameNews(gameId: string, before: { at: string; id: number } | null, limit = 20): Promise<unknown> {
+    if (!this.supports("news")) return null;
+    return this.rpcRead<unknown>("get_game_news", { p_game_id: gameId, p_limit: limit, p_before_at: before?.at ?? null, p_before_id: before?.id ?? null });
+  }
+
+  /** Owner / authorized developer only (checked on the server). Returns the news id. */
+  async saveNews(n: NewsInput): Promise<number> {
+    return this.rpc<number>("upsert_game_news", {
+      p_id: n.id ?? null, p_game_id: n.gameId, p_kind: n.kind, p_title: n.title, p_summary: n.summary, p_body: n.body,
+      p_version: n.version || null, p_source_url: n.sourceUrl, p_source_kind: n.sourceKind, p_published_at: n.publishedAt ?? null,
+    });
+  }
+  async retractNews(id: number): Promise<void> {
+    await this.rpc("retract_game_news", { p_id: id });
   }
 
   /**

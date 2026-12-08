@@ -8,6 +8,7 @@ import type { HubCtx } from "../context";
 import { dashboardModel, type LibraryItem } from "../library-model";
 import { loadLibrary } from "../library-data";
 import { gameTile, primaryAction } from "../game-tile";
+import { renderLatestNews } from "./news";
 
 export function greetingKey(hour: number): "home.morning" | "home.afternoon" | "home.evening" | "home.night" {
   if (hour >= 5 && hour < 12) return "home.morning";
@@ -52,6 +53,7 @@ export async function renderDashboard(el: HTMLElement, ctx: HubCtx): Promise<voi
       icon: "gamepad-2", title: t("home.emptyTitle"), body: t("home.emptyBody"),
       action: { text: t("home.browse"), icon: "store", onClick: () => ctx.go({ section: "catalog" }) },
     });
+    await renderLatestNews(el, ctx, t("home.news"));
     return;
   }
 
@@ -118,4 +120,5 @@ export async function renderDashboard(el: HTMLElement, ctx: HubCtx): Promise<voi
   } else if (!st.signedIn) {
     el.createDiv({ cls: "og-muted og-pad", text: t("home.signInForStats") });
   }
+  await renderLatestNews(el, ctx, t("home.news"));
 }

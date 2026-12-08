@@ -12,12 +12,12 @@ import { NAV_SECTIONS, navKeyTarget, navSectionOf, type LayoutSize, type Section
 import { renderBell } from "./screens/notifications";
 
 export const NAV_ICON: Record<Section, string> = {
-  home: "home", library: "library", catalog: "store", friends: "users", notifications: "bell", profile: "user",
+  home: "home", news: "newspaper", library: "library", catalog: "store", friends: "users", notifications: "bell", profile: "user",
   game: "gamepad-2", auth: "log-in",
 };
 
 export const NAV_LABEL: Record<Section, MessageKey> = {
-  home: "nav.home", library: "nav.library", catalog: "nav.catalog", friends: "nav.friends",
+  home: "nav.home", news: "nav.news", library: "nav.library", catalog: "nav.catalog", friends: "nav.friends",
   notifications: "nav.notifications", profile: "nav.profile", game: "nav.game", auth: "nav.signIn",
 };
 

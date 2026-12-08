@@ -47,7 +47,7 @@ describe("HubView 2.0", () => {
     const nav = h.el.querySelector("nav.og-nav")!;
     expect(nav.getAttribute("aria-label")).toBe("ObsiGama navigation");
     const items = [...nav.querySelectorAll<HTMLButtonElement>(".og-nav-item")];
-    expect(items.map((b) => b.getAttribute("data-section"))).toEqual(["home", "library", "catalog", "friends", "notifications", "profile"]);
+    expect(items.map((b) => b.getAttribute("data-section"))).toEqual(["home", "news", "library", "catalog", "friends", "notifications", "profile"]);
     expect(items[0].getAttribute("aria-current")).toBe("page");
     expect(text(h.el)).toContain("@Alice");
     expect(text(h.el)).toContain("Jump back in");
@@ -63,7 +63,7 @@ describe("HubView 2.0", () => {
     expect(items[1].getAttribute("tabindex")).toBe("0");
     expect(items[0].getAttribute("tabindex")).toBe("-1");
     items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    expect(document.activeElement).toBe(items[5]);
+    expect(document.activeElement).toBe(items[6]);
   });
 
   it("empty library for a new account shows clear empty states", async () => {

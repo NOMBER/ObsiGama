@@ -16,6 +16,9 @@ import { userRow } from "./people";
 import type { GameTab } from "../route";
 import { loadGameProgress, statLabel, type GameProgress } from "../game-stats";
 import { leaderboardUi, renderLeaderboard } from "../leaderboard";
+import { renderLatestGameNews, renderUpdatesTab } from "./game-updates";
+import { feedCard } from "../feed-card";
+import { reviewToItem } from "../feed-model";
 
 export async function renderGame(el: HTMLElement, ctx: HubCtx): Promise<void> {
   const r = ctx.route();
@@ -56,6 +59,7 @@ export async function renderGame(el: HTMLElement, ctx: HubCtx): Promise<void> {
   const tab: GameTab = r.gameTab ?? "about";
   segmented(el, t("game.sections"), [
     { value: "about", label: t("game.about") },
+    { value: "updates", label: t("game.updates") },
     { value: "achievements", label: t("game.achievements") },
     { value: "leaderboards", label: t("game.leaderboards") },
     { value: "reviews", label: t("game.reviews") },
@@ -63,6 +67,11 @@ export async function renderGame(el: HTMLElement, ctx: HubCtx): Promise<void> {
   const body = el.createDiv({ cls: "og-game-body" });
 
   if (tab === "about") { await renderAbout(body, ctx, g, status, owned.has(g.id), online); return; }
+  if (tab === "updates") {
+    if (!online) { body.createDiv({ cls: "og-muted", text: t("news.offline") }); return; }
+    await renderUpdatesTab(body, ctx, g);
+    return;
+  }
   if (tab === "achievements") {
     if (!online) { body.createDiv({ cls: "og-muted", text: t("game.achOffline") }); return; }
     await renderAchievementsTab(body, ctx, g);
@@ -92,6 +101,8 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
     for (const src of shots.slice(0, 8)) strip.createEl("img", { cls: "og-shot", attr: { src, alt: "", loading: "lazy" } });
   }
 
+  if (online) await renderLatestGameNews(main, ctx, g);
+  if (!ctx.alive()) return;
   const progress = await loadGameProgress(ctx, g, online);
   if (!ctx.alive()) return;
   renderProgress(main, progress, ctx.status().signedIn);
@@ -108,6 +119,7 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
   row(t("game.dOffline"), status === "not-installed" ? t("game.no") : t("game.yes"));
   row(t("game.dLibrary"), inLibrary ? t("game.yes") : t("game.no"));
   if (status !== "not-installed") row(t("game.dSync"), ctx.isLinked(g.id) ? t("cat.connected") : t("game.notConnected"));
+  if (g.created_at) row(t("game.dAdded"), fmtDate(g.created_at));
   if (g.plugin_id) row(t("game.dPlugin"), g.plugin_id);
   if (g.repo_url) {
     const a = createEl("a", { cls: "og-link", text: g.repo_url.replace(/^https:\/\/github\.com\//, ""), href: g.repo_url, attr: { target: "_blank", rel: "noopener" } });
@@ -187,7 +199,15 @@ export async function renderAchievementsTab(body: HTMLElement, ctx: HubCtx, g: C
   }
 }
 
+/** "All" / "Friends" on the game's reviews (remembered while the hub is open, reset on account change). */
+export const reviewScopeUi = { friends: false };
+
 export async function renderReviewsTab(body: HTMLElement, ctx: HubCtx, g: CatalogGame, inLibrary: boolean): Promise<void> {
+  if (ctx.status().signedIn) {
+    segmented<"all" | "friends">(body, t("rev.scope"), [{ value: "all", label: t("feed.fAll") }, { value: "friends", label: t("lb.friends") }],
+      reviewScopeUi.friends ? "friends" : "all", (v) => { reviewScopeUi.friends = v === "friends"; ctx.rerender(); }, "og-rev-scope");
+    if (reviewScopeUi.friends) { await renderFriendReviews(body, ctx, g); return; }
+  }
   const rp = await ctx.data.reviews(g.id);
   if (!ctx.alive()) return;
   const pages = rp.pages;
@@ -203,6 +223,14 @@ export async function renderReviewsTab(body: HTMLElement, ctx: HubCtx, g: Catalo
       },
     });
   }
+}
+
+async function renderFriendReviews(body: HTMLElement, ctx: HubCtx, g: CatalogGame): Promise<void> {
+  const rows = await ctx.data.friendReviews(g.id, null, 50);
+  if (!ctx.alive()) return;
+  if (!rows.length) { body.createDiv({ cls: "og-muted og-pad", text: t("rev.noFriends") }); return; }
+  const list = body.createDiv({ cls: "og-feed-list" });
+  for (const r of rows) feedCard(list, ctx, reviewToItem(r), g, { showGame: false });
 }
 
 function renderReviews(body: HTMLElement, ctx: HubCtx, g: CatalogGame, data: GameReviews, inLibrary: boolean, signedIn: boolean): void {
@@ -242,7 +270,7 @@ function renderReviews(body: HTMLElement, ctx: HubCtx, g: CatalogGame, data: Gam
       text: data.mine ? t("rev.update") : t("rev.post"), cta: true,
       onClick: async () => {
         msg.setText("…");
-        try { await ctx.backend.upsertReview(g.id, recommend, text.value); ctx.data.reviewPages = null; ctx.rerender(); }
+        try { await ctx.backend.upsertReview(g.id, recommend, text.value); ctx.data.reviewsChanged(); ctx.rerender(); }
         catch (e) { msg.setText((e as Error).message); }
       },
     });
@@ -250,7 +278,7 @@ function renderReviews(body: HTMLElement, ctx: HubCtx, g: CatalogGame, data: Gam
       button(actions, {
         text: t("rev.delete"), warning: true,
         onClick: async () => {
-          try { await ctx.backend.deleteReview(g.id); ctx.data.reviewPages = null; ctx.rerender(); }
+          try { await ctx.backend.deleteReview(g.id); ctx.data.reviewsChanged(); ctx.rerender(); }
           catch (e) { msg.setText((e as Error).message); }
         },
       });

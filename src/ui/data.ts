@@ -3,6 +3,11 @@
 // Screens ask only for what they show, so a hidden section never causes a request.
 import type { AchievementDef, LeaderboardDef, LeaderboardRow, Backend, CatalogGame, FriendRow, GameReviews, Profile, ReviewCursor } from "../backend";
 import { parseLevels, type LevelInfo } from "../levels";
+import type { ReviewItem, ReviewKey } from "../backend";
+import {
+  FEED_PAGE, kindsFor, newGameItems, parseFeed, parseGameNews, reviewCursorAfter, reviewToItem, v7Page,
+  type FeedCursor, type FeedPage, type FeedQuery, type GameNewsPage,
+} from "./feed-model";
 import type { OfflineStore } from "../offline-store";
 import { offlineCatalog, type LocalProgress } from "../offline";
 import { RequestCache } from "../request-cache";
@@ -15,7 +20,8 @@ export type ReviewPages = { gameId: string; pages: (GameReviews & { next: Review
 
 export type BackendLike = Pick<Backend,
   "status" | "serverInfo" | "catalog" | "libraryIds" | "profile" | "friends" | "gameReviewsPage"
-  | "gameAchievements" | "myGameAchievements" | "levels" | "supports" | "reviewsPublic" | "gameLeaderboards" | "leaderboard">;
+  | "gameAchievements" | "myGameAchievements" | "levels" | "supports" | "reviewsPublic" | "gameLeaderboards" | "leaderboard"
+  | "reviewsList" | "feed" | "gameNews">;
 
 export interface GameAchievements {
   defs: AchievementDef[];
@@ -29,6 +35,9 @@ export class HubData {
   readonly cache = new RequestCache({ ttlMs: CACHE_MS, max: 100 });
   reviewPages: ReviewPages | null = null;
   private scopeKey = "";
+  /** changes whenever cached data may be stale (refresh, account switch, my review / news changed); screens that
+   *  keep loaded pages (the feed) start over when it moved */
+  stamp = 0;
 
   constructor(private backend: BackendLike, private offline: OfflineLike) {}
 
@@ -40,13 +49,14 @@ export class HubData {
       this.scopeKey = key;
       this.cache.scope(key);
       this.reviewPages = null;
+      this.stamp++;
     }
     return key;
   }
 
   invalidate(prefix?: string): void {
     this.cache.invalidate(prefix);
-    if (!prefix) this.reviewPages = null;
+    if (!prefix) { this.reviewPages = null; this.stamp++; }
   }
 
   private canFetch(): boolean {
@@ -156,6 +166,76 @@ export class HubData {
   /** All-time top 100 of one leaderboard (cached 60 s). */
   leaderboard(gameId: string, lbId: string): Promise<LeaderboardRow[]> {
     return this.cache.get(`lb:${gameId}:${lbId}`, () => this.backend.leaderboard(gameId, lbId));
+  }
+
+  // ---------- news & community (Stage IV-A) ----------
+
+  /** Official news / updates need the draft migration v9 ("news" in server_info). False on production v7. */
+  newsAvailable(): boolean {
+    return this.canFetch() && this.backend.supports("news");
+  }
+
+  feedAvailable(): boolean { return this.canFetch(); }
+
+  /**
+   * One feed page (20). v9: get_feed. v7: catalog dates (cached catalog, no request) + one page of visible reviews
+   * (RLS); official news is missing there and the screen says so. Cached 60 s per query + cursor.
+   */
+  feedPage(q: FeedQuery, cursor: FeedCursor | null, limit = FEED_PAGE): Promise<FeedPage> {
+    const key = `feed:${q.type}|${q.friends ? 1 : 0}|${q.library ? 1 : 0}|${limit}|${cursor ? cursor.at + "|" + cursor.key : "-"}`;
+    return this.cache.get(key, async () => {
+      const st = this.backend.status();
+      const friends = q.friends && st.signedIn;
+      const library = q.library && st.signedIn;
+      if (this.backend.supports("news")) {
+        return parseFeed(await this.backend.feed({ types: kindsFor(q).map((k) => k.replace("-", "_")), friends, library, limit, before: cursor }));
+      }
+      const kinds = kindsFor(q);
+      const owned = library ? [...await this.ownedIds()] : null;
+      let catalog = kinds.includes("new-game") ? newGameItems(await this.catalog()) : [];
+      if (owned) catalog = catalog.filter((i) => owned.includes(i.game_id));
+      let reviews: ReviewItem[] = [];
+      if (kinds.includes("review")) {
+        const userIds = friends ? (await this.friends()).filter((f) => f.status === "accepted").map((f) => f.user_id) : undefined;
+        const skip = (userIds && !userIds.length) || (owned && !owned.length);
+        if (!skip) reviews = await this.backend.reviewsList({ userIds, gameIds: owned ?? undefined, before: reviewCursorAfter(cursor), limit });
+      }
+      return v7Page({ catalog, reviews: reviews.map(reviewToItem), reviewsFull: reviews.length >= limit, cursor, limit });
+    });
+  }
+
+  /** Official news of one game (draft v9), 20 per page. Null without the server feature (no request). */
+  async gameNews(gameId: string, before: { at: string; id: number } | null = null, limit = 20): Promise<GameNewsPage | null> {
+    if (!this.newsAvailable()) return null;
+    const key = `gnews:${gameId}|${limit}|${before ? before.at + "|" + before.id : "-"}`;
+    return this.cache.get(key, async () => parseGameNews(await this.backend.gameNews(gameId, before, limit)));
+  }
+
+  /** Visible reviews of one author (profile "Reviews"), newest first. RLS decides what the caller may see. */
+  userReviews(authorId: string, before: ReviewKey | null, limit = 10): Promise<ReviewItem[]> {
+    return this.cache.get(`ureviews:${authorId}|${limit}|${before ? `${before.at}|${before.user}|${before.game}` : "-"}`,
+      () => this.backend.reviewsList({ authorId, before, limit }));
+  }
+
+  /** Reviews of one game by my friends (game page "Friends" filter). */
+  async friendReviews(gameId: string, before: ReviewKey | null, limit = 20): Promise<ReviewItem[]> {
+    const ids = (await this.friends()).filter((f) => f.status === "accepted").map((f) => f.user_id);
+    if (!ids.length) return [];
+    return this.cache.get(`greviews:${gameId}|${limit}|${before ? `${before.at}|${before.user}|${before.game}` : "-"}`,
+      () => this.backend.reviewsList({ gameId, userIds: ids, before, limit }));
+  }
+
+  /** After my review was posted, edited or deleted: every view that can show reviews is reloaded. */
+  reviewsChanged(): void {
+    this.reviewPages = null;
+    this.stamp++;
+    for (const p of ["feed:", "ureviews:", "greviews:", "profile:"]) this.cache.invalidate(p);
+  }
+
+  /** After a news post was saved or retracted. */
+  newsChanged(): void {
+    this.stamp++;
+    for (const p of ["feed:", "gnews:"]) this.cache.invalidate(p);
   }
 
   /** Whether the server can report levels (draft migration v8). False on production today: no request at all. */

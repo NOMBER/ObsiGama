@@ -1,7 +1,7 @@
 // Hub navigation as plain data: which section is open, its parameters, and the back stack. Pure, unit-tested.
 
-export type Section = "home" | "library" | "catalog" | "friends" | "profile" | "notifications" | "game" | "auth";
-export type GameTab = "about" | "achievements" | "leaderboards" | "reviews";
+export type Section = "home" | "news" | "library" | "catalog" | "friends" | "profile" | "notifications" | "game" | "auth";
+export type GameTab = "about" | "updates" | "achievements" | "leaderboards" | "reviews";
 
 export interface Route {
   section: Section;
@@ -15,7 +15,7 @@ export interface Route {
 export const HOME: Route = { section: "home" };
 
 /** Sections in the left navigation, top to bottom. */
-export const NAV_SECTIONS: readonly Section[] = ["home", "library", "catalog", "friends", "notifications", "profile"];
+export const NAV_SECTIONS: readonly Section[] = ["home", "news", "library", "catalog", "friends", "notifications", "profile"];
 
 /** Pages that exist only for a signed-in account (they show the sign-in form otherwise). */
 export function needsAccount(r: Route): boolean {

@@ -1,7 +1,7 @@
 // Profiles (mine and other players'): header, friend buttons, counters, badges, games, achievements, friends,
 // activity, and for my own profile the edit form (nickname, display name, bio, avatar, privacy, review visibility).
 // One get_profile request (cached 60 s); privacy is enforced by the server (restricted profiles show only the head).
-import type { Profile } from "../../backend";
+import type { Profile, ReviewItem } from "../../backend";
 import { PLATFORM_NAME } from "../../brand";
 import { t, tn } from "../../i18n";
 import { isStale } from "../../session-epoch";
@@ -11,6 +11,8 @@ import { button, emptyState, fmtDuration, fmtNumber, gameArt, picture, progressB
 import type { HubCtx } from "../context";
 import { activityText, friendMsg } from "../text";
 import { statLabel } from "../game-stats";
+import { feedCard } from "../feed-card";
+import { reviewToItem } from "../feed-model";
 
 export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void> {
   const name = ctx.route().profileName ?? ctx.status().username;
@@ -29,6 +31,8 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
 
   if (p.restricted) {
     emptyState(el, { icon: "lock", title: t("profile.restricted") });
+    // a friends-only player may still share reviews (reviews_public): the server decides, an empty list shows nothing
+    await renderUserReviews(el, ctx, p, true);
     return;
   }
   if (p.bio) el.createEl("p", { cls: "og-prose og-bio", text: p.bio });
@@ -115,7 +119,50 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     }
   }
 
+  await renderUserReviews(el, ctx, p, false);
+  if (!ctx.alive()) return;
   if (p.relation === "self") renderEdit(el, ctx, p, head);
+}
+
+const reviewsUi = new Map<string, { stamp: number; rows: ReviewItem[]; more: boolean }>();
+const REVIEWS_PAGE = 10;
+
+/** "Reviews" on a profile: the author's reviews the viewer may see (RLS can_view_reviews), newest first. */
+async function renderUserReviews(el: HTMLElement, ctx: HubCtx, p: Profile, quietIfEmpty: boolean): Promise<void> {
+  if (!ctx.data.feedAvailable()) return;
+  let st = reviewsUi.get(p.id);
+  if (!st || st.stamp !== ctx.data.stamp) {
+    let rows: ReviewItem[] = [];
+    try { rows = await ctx.data.userReviews(p.id, null, REVIEWS_PAGE); } catch (e) { if (isStale(e)) throw e; return; }
+    if (!ctx.alive()) return;
+    st = { stamp: ctx.data.stamp, rows, more: rows.length >= REVIEWS_PAGE };
+    reviewsUi.set(p.id, st);
+  }
+  if (!st.rows.length && quietIfEmpty) return;
+  const s = section(el, t("profile.reviews"));
+  if (!st.rows.length) { s.createDiv({ cls: "og-muted og-pad", text: p.relation === "self" ? t("profile.noReviewsSelf") : t("profile.noReviews") }); return; }
+  const cat = await ctx.data.catalogOrOffline();
+  if (!ctx.alive()) return;
+  const games = new Map(cat.games.map((g) => [g.id, g]));
+  const list = s.createDiv({ cls: "og-feed-list" });
+  for (const r of st.rows) feedCard(list, ctx, reviewToItem(r), games.get(r.game_id));
+  if (st.more) {
+    const cur = st;
+    const more = button(s, {
+      text: t("feed.loadMore"), cls: "og-more",
+      onClick: async () => {
+        more.disabled = true;
+        const last = cur.rows[cur.rows.length - 1];
+        try {
+          const rows = await ctx.data.userReviews(p.id, { at: last.updated_at, user: last.user_id, game: last.game_id }, REVIEWS_PAGE);
+          const seen = new Set(cur.rows.map((r) => r.game_id));
+          cur.rows.push(...rows.filter((r) => !seen.has(r.game_id)));
+          cur.more = rows.length >= REVIEWS_PAGE;
+          ctx.rerender();
+        } catch (e) { more.disabled = false; if (!isStale(e)) ctx.notify((e as Error).message); }
+      },
+    });
+  }
 }
 
 /** Level card: real levels only when the server lists the "levels" feature (draft migration v8); otherwise a notice. */
@@ -239,7 +286,7 @@ function renderEdit(el: HTMLElement, ctx: HubCtx, p: Profile, head: HTMLElement)
           ...(revKnown === null ? {} : { reviews_public: revPublic.checked }),
         });
         if (revKnown !== null) revKnown = revPublic.checked;
-        ctx.data.reviewPages = null;
+        ctx.data.reviewsChanged();
         ctx.data.invalidate("profile:");
         ctx.data.invalidate("reviews-public");
         ctx.data.invalidate("levels:");
