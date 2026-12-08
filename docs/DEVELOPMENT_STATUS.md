@@ -2,6 +2,37 @@
 
 Updated after every stage. Newest first.
 
+## Stage III: Game pages, catalog, profiles, levels (branch `stage-3-game-pages-profiles`)
+
+Built on the Stage II branch. Draft PR to `main`; review and merge **after PR #1 and the Stage II PR**. Version stays
+2.0.0 in this branch (release numbering is the owner's call). Production not touched; **no migration applied**.
+
+### Done
+
+- Game page with About (description, my progress, details), Achievements, Leaderboards and Reviews tabs; each tab
+  loads only when opened. Progress comes from the own `get_profile` (already cached) or, offline, from the game's
+  SDK file in this vault, labelled with its source.
+- Catalog categories from real metadata only (open source, connected); "Recently played" sort.
+- Profile showcase, playtime / badges tiles, level card. Privacy settings use the existing `update_profile`.
+- Levels: rules, curve and idempotency (`docs/LEVELS.md`), client (`src/levels.ts`), draft migration v8 in
+  `supabase/drafts/` (+ rollback) tested in CI / local Postgres only.
+- Stage IV–VII groundwork: leaderboard view on the existing `get_leaderboard`; designs in `docs/STAGES_IV_VII.md`.
+
+### Requests added (all lazy, cached, none while Online is off)
+
+| Where | Request | Cache |
+|---|---|---|
+| Achievements tab | `achievements` select (public) + my `user_achievements` for that game | 10 min / 60 s |
+| Leaderboards tab | `leaderboards` select (public) + `get_leaderboard` (top 100); Friends view: `my_friends_page` (shared cache) | 10 min / 60 s |
+| Review form | `profiles.reviews_public` of my profile (existing read) | 60 s |
+| Profile level card | `get_levels` **only if** `server_info()` lists `levels` (never on today's production) | 60 s |
+
+### Waiting on the owner / server
+
+- Levels show "Levels and XP arrive with a server update" until v8 is applied (owner decision).
+- Weekly / monthly boards, server-side friends boards, challenges, replay, covers / screenshots columns: designs only.
+
+
 ## Stage II: Global Redesign (branch `stage-2-global-redesign`)
 
 Target 2.0.0 (version bumped in this branch only; no tag, no release). Built on the Stage I branch: Draft PR to

@@ -73,6 +73,7 @@ builds a `HubCtx` (`src/ui/context.ts`) that screens receive. Screens never impo
 | Shell | `src/ui/shell.ts` | left navigation, top bar (Stage I account menu), banners |
 | Screens | `src/ui/screens/*.ts` | dashboard, library, catalog, game page, profile, friends, notifications, auth (Stage I `AuthForm`) |
 | Components | `src/ui/components.ts`, `src/ui/game-tile.ts`, `src/ui/game-actions.ts` | shared widgets, Play / Install / Enable |
+| Stage III | `src/ui/game-stats.ts`, `src/ui/leaderboard.ts`, `src/levels.ts` | my progress per game, leaderboard view, XP / level rules (`docs/LEVELS.md`) |
 | Texts | `src/i18n/` | `en.ts` (source), `ru.ts` (typed to the same keys), `t()` / `tn()` with plural rules |
 
 Account switch: `backend.onChange` → cache scope changes (`HubData.scope`), the session epoch from Stage I makes any
@@ -88,7 +89,7 @@ dashboard, search text and notifications are cleared, preferences switch to the 
 | Dashboard | catalog (cached 10 min) + own `get_profile` (cached 60 s); 0 when offline |
 | Library | catalog + own `get_profile` (same cache as the dashboard) |
 | Catalog | catalog + small `user_library` id select (cached) |
-| Game page | catalog from cache; reviews only when the Reviews tab opens (20 per page) |
+| Game page | catalog from cache + own profile (cached); Achievements / Leaderboards / Reviews tabs load only when opened (Stage III) |
 | Profile / Friends / Notifications | as in 1.2.0 |
 | Search, sort, filters, grid/list, favourites, hidden | 0 (local) |
 

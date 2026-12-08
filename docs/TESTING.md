@@ -32,6 +32,12 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 
 ## SQL suites
 
+Draft migration v8 (levels): `scripts/test-sql.sh` applies `supabase/drafts/20261208100000_v8_levels.sql` to the
+fresh-install scratch database only, runs `supabase/tests/v8_levels.sql` (curve, caps, privacy, 50-player limit,
+replayed batch adds no XP, `player_xp` not callable by API roles), rolls back, checks schema 7 is back, and applies
+it again. It is never applied to the upgrade database or any real project.
+
+
 | File | Runs on | Checks |
 |---|---|---|
 | `supabase/tests/smoke.sql` | migrations 1–7 (fresh) | sign-up trigger, RLS, ingest_batch rules, badges, friends, notifications, reviews (73 checks) |
@@ -68,6 +74,9 @@ $PGBIN/pg_ctl -D /tmp/pgdata stop
 | 2.0.0: library model (statuses, search with accents, sort, filters, hidden, 600 games under 50 ms) | `test/library-model.test.ts` |
 | 2.0.0: components in jsdom (placeholder on missing / broken / untrusted image, progress ARIA, segmented keys, search debounce, async button errors) | `test/components.dom.test.ts` |
 | 2.0.0: the real `HubView` in jsdom with a fake backend: navigation ARIA + keyboard, empty library, 520 games (paging, local search, no requests), grid / list, Online off = 0 requests, network error → offline catalog + Retry, untrusted images, A → B switch (no A data, prefs isolated, late A answer not drawn), sign-out from the account menu, Russian, themes, password cleared | `test/hub-view.dom.test.ts` |
+
+| Stage III: XP rules and level curve (same numbers as the SQL test), strict parsing, no `get_levels` call without the feature | `test/levels.test.ts` |
+| Stage III in the real `HubView`: game page progress / details / missing data / offline, achievements (hidden masked, loaded once), review privacy note, catalog categories, profile showcase, level pending vs. real, restricted profiles, leaderboards (lazy, friends filter, empty boards) | `test/stage3.dom.test.ts` |
 
 DOM tests run in jsdom (dev dependency only). `obsidian` is replaced in tests by `test/helpers/fake-obsidian.ts`
 (minimal `ItemView`, `Menu`, `Notice`, `setIcon`, `getLanguage`; `requestUrl` throws so a hidden network call fails
