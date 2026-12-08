@@ -23,6 +23,11 @@
 
 ## Accounts and consent
 
+- **Sign out** (hub header menu, or settings) is one path, `backend.signOut()`: this device only, the saved session is
+  removed from the plugin data file even when the network is down (so a restart does not bring the account back), and
+  the sign-in form forgets email, nickname and password. Games' saves and the SDK queue are not touched. Creating an
+  account while signed in signs the current account out first; a sign-up that needs email confirmation never looks
+  like a sign-in.
 - A game syncs only after the player turns on "Connect to ObsiGama" in the game **and** allows it in the hub dialog.
 - Consent is stored per server + account (`<accountKey>::<gameId>`). Switching account or server never reuses it.
 - SDK 0.2.0 tags every queued event with the account it was made for; events are never sent to another account.
