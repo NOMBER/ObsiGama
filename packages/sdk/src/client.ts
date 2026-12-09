@@ -3,12 +3,14 @@
 // the SDK links to OBSIGAMA (in the same vault) and sends each finished run in one batch.
 
 import type { GameManifest, StatDef } from "./manifest";
-import { findStat, validateManifest } from "./manifest";
+import { findBoard, findStat, validateManifest } from "./manifest";
 import {
-  PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION,
+  FEATURE_BATCHED_EVENTS, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
   type AwardedBadge, type EventResult, type PlatformAPI, type PlatformStatus, type StatValue, type SyncEvent,
 } from "./protocol";
-import { applyResults, backoffMs, compact, enqueue, newIdem, replaceWithSnapshot, SERVER_DEFAULT_MAX_DELTA, takeBatch } from "./queue";
+import {
+  applyResults, backoffMs, compact, insertSnapshot, newIdem, pendingDeltas, relieve, ROLLUP_AT, SERVER_DEFAULT_MAX_DELTA, takeBatch,
+} from "./queue";
 import {
   applyAchievement, applyScore, applyStat, evaluateRules, normalizeState, snapshotPayload,
   type LocalState,
@@ -30,7 +32,14 @@ export type SyncState =
 
 export interface SyncStatus {
   state: SyncState;
+  /** events waiting for the account that is signed in now */
   pending: number;
+  /**
+   * Results kept on this device that belong to no account yet: played while the toggle was off, while signed out,
+   * or while another account than the linked one was signed in. Never sent by themselves: the player adds them to
+   * an account explicitly (assignUnassigned(), or by allowing the game for an account in the hub's dialog).
+   */
+  unassigned: number;
   lastSyncAt: number | null;
   lastError: string | null;
   platformName: string;
@@ -78,6 +87,8 @@ export class SClient {
   private now: () => number;
   private listeners: Partial<Record<keyof Events, Set<(d: never) => void>>> = {};
   private flushing = false;
+  private running: Promise<void> | null = null;
+  private wantInteractive = false;
   private again = false;
   private retryTimer: unknown = null;
   private saveTimer: unknown = null;
@@ -220,6 +231,32 @@ export class SClient {
     if (on) await this.flush({ interactive: true });
   }
 
+  /**
+   * The player's explicit choice: add the unassigned results (see SyncStatus.unassigned) to the account signed in
+   * in OBSIGAMA now. If the game is not allowed for that account yet, OBSIGAMA's consent dialog asks first (and
+   * names the account and the number of results). Returns how many results were assigned.
+   */
+  async assignUnassigned(): Promise<number> {
+    if (!this.state.connect || this.destroyed) return 0;
+    const api = this.platform();
+    const ps = api ? safe(() => api.getStatus()) : undefined;
+    if (!api || !ps || !ps.enabled || !ps.configured || !ps.signedIn || !ps.userId) return 0;
+    const before = this.state.queue.filter((e) => e.acct == null).length;
+    if (!before) return 0;
+    this.state.linkDenied = false;
+    if (sameAccount(this.state.linkedUserId, ps) && safeBool(() => api.isLinked(this.manifest.gameId))) {
+      const key = accountKeyOf(ps)!;
+      this.adoptAccountKey(ps);
+      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+      await this.persist();
+      this.notifyStatus();
+      await this.flush();
+    } else {
+      await this.flush({ interactive: true }); // the consent dialog assigns them when the player allows it
+    }
+    return before - this.state.queue.filter((e) => e.acct == null).length;
+  }
+
   /** Manual "Sync now" (may show OBSIGAMA's consent dialog). */
   syncNow(): Promise<void> {
     this.state.linkDenied = false;
@@ -235,7 +272,12 @@ export class SClient {
   }
 
   getStatus(): SyncStatus {
-    const base = { pending: this.state.queue.length, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
+    // Before the first link, results without an account simply wait for the consent dialog (which names the account
+    // and the count): they count as pending. Once linked, they need an explicit choice: unassigned.
+    const firstLink = this.state.linkedUserId == null;
+    const noAcct = this.state.queue.filter((e) => e.acct == null).length;
+    const unassigned = firstLink ? 0 : noAcct;
+    const base = { pending: this.state.queue.length - unassigned, unassigned, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
     if (!this.state.connect) return { ...base, state: "off" };
     const api = this.platform();
     if (!api) return { ...base, state: "no-platform" };
@@ -246,10 +288,12 @@ export class SClient {
     if (!ps.configured) return { ...base, state: "not-configured" };
     if (!ps.signedIn) return { ...base, state: "signed-out" };
     if (this.state.linkDenied) return { ...base, state: "link-denied" };
-    if (this.state.linkedUserId !== ps.userId || !safeBool(() => api.isLinked(this.manifest.gameId))) return { ...base, state: "needs-link" };
+    const key = accountKeyOf(ps);
+    base.pending = this.state.queue.filter((e) => e.acct != null && sameAccount(e.acct, ps)).length + (firstLink ? noAcct : 0);
+    if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) return { ...base, state: "needs-link" };
     if (this.busy) return { ...base, state: "syncing" };
-    if (this.state.lastError && this.state.queue.length) return { ...base, state: "error" };
-    return { ...base, state: this.state.queue.length || this.state.snapshotFor !== ps.userId ? "pending" : "synced" };
+    if (this.state.lastError && base.pending) return { ...base, state: "error" };
+    return { ...base, state: base.pending || !sameAccount(this.state.snapshotFor, ps) || key == null ? "pending" : "synced" };
   }
 
   on<K extends keyof Events>(ev: K, cb: (d: Events[K]) => void): () => void {
@@ -261,18 +305,26 @@ export class SClient {
   /** Sends what is queued. Safe to call any time; does nothing when not connected. */
   async flush(o: { interactive?: boolean } = {}): Promise<void> {
     if (!this.state.connect || this.destroyed) return this.notifyStatus();
-    if (this.flushing) { this.again = true; return; }
-    this.flushing = true;
-    try {
-      do {
-        this.again = false;
-        await this.flushOnce(!!o.interactive);
-      } while (this.again && !this.destroyed);
-    } finally {
-      this.flushing = false;
-      this.busy = false;
-      this.notifyStatus();
-    }
+    if (o.interactive) this.wantInteractive = true;
+    // a flush is running: it loops once more (with the dialog allowed if asked) and callers wait for the same promise
+    if (this.running) { this.again = true; return this.running; }
+    this.running = (async () => {
+      this.flushing = true;
+      try {
+        do {
+          this.again = false;
+          const interactive = this.wantInteractive;
+          this.wantInteractive = false;
+          await this.flushOnce(interactive);
+        } while (this.again && !this.destroyed);
+      } finally {
+        this.flushing = false;
+        this.busy = false;
+        this.running = null;
+        this.notifyStatus();
+      }
+    })();
+    return this.running;
   }
 
   destroy(): void {
@@ -292,65 +344,93 @@ export class SClient {
     const ps = safe(() => api.getStatus());
     if (!ps || !ps.enabled || !ps.configured || !ps.signedIn || !ps.userId) return;
     if (this.state.linkDenied && !interactive) return;
+    const key = accountKeyOf(ps)!;
 
-    if (this.state.linkedUserId !== ps.userId || !safeBool(() => api.isLinked(this.manifest.gameId))) {
-      if (!interactive) return; // never pop a dialog by itself after a run
-      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest });
+    if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) {
+      if (!interactive) return; // never pop a dialog by itself after a run, never send to a new account by itself
+      const importLocal = this.state.linkedUserId != null && !sameAccount(this.state.linkedUserId, ps);
+      const unassigned = this.state.queue.filter((e) => e.acct == null).length;
+      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest, importLocal, unassigned });
       if (!res.ok) {
         if (res.error === "denied") this.state.linkDenied = true;
         this.state.lastError = res.message ?? res.error;
         await this.persist();
         return;
       }
-      this.state.linkedUserId = res.userId;
+      // the account may have changed while the dialog was open: only accept the link for the account it was asked for
+      const now = safe(() => api.getStatus());
+      if (!now || accountKeyOf(now) !== key) return;
+      this.state.linkedUserId = key;
       this.state.linkDenied = false;
       this.state.snapshotFor = null;
+      // the player just allowed this account in a dialog that named it and the number of unassigned results
+      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
     }
+    this.adoptAccountKey(ps);
+    // Unassigned results (acct null) are not touched here: they wait for an explicit choice (assignUnassigned()).
 
-    if (this.state.snapshotFor !== ps.userId) {
+    if (!sameAccount(this.state.snapshotFor, ps)) {
       const at = this.now();
-      this.state.queue = replaceWithSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", payload: snapshotPayload(this.state) });
-      this.state.snapshotFor = ps.userId;
+      const pending = pendingDeltas(this.state.queue, key, (id) => mergeCap(findStat(this.manifest, id)));
+      this.state.queue = insertSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", acct: key, payload: snapshotPayload(this.state, this.manifest, pending) });
+      this.state.snapshotFor = key;
     }
     this.state.queue = compact(this.state.queue, (id) => mergeCap(findStat(this.manifest, id)));
-    if (!this.state.queue.length) { await this.persist(); return; }
+    const batched = safeBool(() => (api.features ?? []).includes(FEATURE_BATCHED_EVENTS));
+    const batch = takeBatch(this.state.queue, undefined, { acct: key, batched, cap: (id) => mergeCap(findStat(this.manifest, id)) });
+    if (!batch.length) { await this.persist(); return; }
 
     this.busy = true;
     this.notifyStatus();
-    const batch = takeBatch(this.state.queue);
-    await this.persist();
+    await this.persist(); // crash-safe: the batch is marked "sent" on disk before it leaves
+    // The save above is async: the player may have switched account or server meanwhile. The batch belongs to `key`
+    // only; if that is no longer the account signed in (and allowed), it waits (same idem keys) for that account.
+    if (!this.stillSendable(api, key)) {
+      this.busy = false;
+      return;
+    }
     let resp;
     try {
       resp = await api.submit({
         gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, manifestVersion: this.manifest.manifestVersion,
-        events: batch.map(({ sent: _s, ...e }) => e),
+        events: batch, sdk: SDK_VERSION,
+        accountKey: key, // hubs that know it refuse the batch unless this account is the one signed in, and pin its auth
       });
     } catch (e) {
       resp = { ok: false as const, error: "network" as const, message: String((e as Error)?.message ?? e) };
     }
     this.busy = false;
     if (resp.ok) {
-      const { queue, rejected } = applyResults(this.state.queue, resp.results);
-      const accepted = this.state.queue.length - queue.length - rejected.length;
+      const { queue, rejected, done } = applyResults(this.state.queue, resp.results);
       this.state.queue = queue;
       this.state.attempts = 0;
       this.state.lastError = null;
       this.state.lastSyncAt = this.now();
-      this.state.server = { ...resp.stats };
+      // results are matched by idem, so they always land on this batch's events; account-wide values and platform
+      // badges are shown only if that account is still the one signed in
+      const sameStill = this.stillSendable(api, key);
+      if (sameStill) this.state.server = { ...resp.stats };
       for (const id of resp.unlocked) {
         if (applyAchievement(this.state, this.manifest, id, this.now())) this.emit("achievement", { id, source: "server" });
       }
-      for (const b of resp.badges ?? []) this.emit("badge", b);
+      if (sameStill) for (const b of resp.badges ?? []) this.emit("badge", b);
       if (rejected.length) this.log("[OBSIGAMA SDK] rejected by server:", rejected);
       this.clearRetry();
       await this.persist();
-      this.emit("synced", { accepted, rejected });
-      if (this.state.queue.length && resp.results.length) this.again = true; // more than one batch
+      this.emit("synced", { accepted: Math.max(0, done - rejected.length), rejected });
+      const more = this.state.queue.some((e) => e.acct === key);
+      if (more && done > 0) this.again = true; // more than one batch
+      else if (more) {
+        // nothing was final ("retry"): try again later, never in a tight loop
+        this.state.attempts++;
+        this.scheduleRetry(backoffMs(this.state.attempts));
+      }
       return;
     }
-    // failure: keep everything queued
+    // failure: keep everything queued (sent events keep their keys)
     this.state.lastError = resp.message ?? resp.error;
-    if (resp.error === "not-linked") this.state.linkedUserId = null;
+    // "not-linked" counts only if it is about the account this batch was for (not an account that took over meanwhile)
+    if (resp.error === "not-linked" && this.stillSendable(api, key, false)) this.state.linkedUserId = null;
     if (resp.error === "network" || resp.error === "server" || resp.error === "rate-limited") {
       this.state.attempts++;
       this.scheduleRetry(resp.retryAfterMs ?? backoffMs(this.state.attempts));
@@ -358,9 +438,40 @@ export class SClient {
     await this.persist();
   }
 
+  /** The account signed in (and, unless `checkLink` is false, allowed for this game) is still `key`. */
+  private stillSendable(api: PlatformAPI, key: string, checkLink = true): boolean {
+    const now = safe(() => api.getStatus());
+    if (!now || !now.enabled || !now.configured || !now.signedIn || !now.userId) return false;
+    if (accountKeyOf(now) !== key) return false;
+    return !checkLink || safeBool(() => api.isLinked(this.manifest.gameId));
+  }
+
+  /** Older hubs identify accounts by user id, 1.2.0+ by server + user id: upgrade stored ids in place. */
+  private adoptAccountKey(ps: PlatformStatus): void {
+    const key = accountKeyOf(ps);
+    if (!key || key === ps.userId) return;
+    if (this.state.linkedUserId === ps.userId) this.state.linkedUserId = key;
+    if (this.state.snapshotFor === ps.userId) this.state.snapshotFor = key;
+    for (const e of this.state.queue) if (e.acct === ps.userId) e.acct = key;
+  }
+
   private queue(events: SyncEvent[]): void {
-    if (!this.state.connect || !events.length) return; // not connected: progress stays local, backfilled on connect
-    if (enqueue(this.state.queue, events)) this.state.snapshotFor = null; // overflow: resend totals
+    if (!events.length) return;
+    // Always queued. Runs and deltas are never lost; long queues are rolled up, not truncated.
+    // Bound to the linked account only while that account is (or may be) the one signed in; otherwise unassigned.
+    const api = this.platform();
+    const acct = accountForNewEvents(this.state.connect, this.state.linkedUserId, api ? safe(() => api.getStatus()) ?? null : null);
+    for (const e of events) e.acct = acct;
+    this.state.queue.push(...events);
+    if (this.state.queue.length > ROLLUP_AT) {
+      const r = relieve(this.state.queue, {
+        mergeCap: (id) => mergeCap(findStat(this.manifest, id)),
+        agg: (id) => findStat(this.manifest, id)?.agg,
+        boardSort: (lb) => findBoard(this.manifest, lb)?.sort,
+      }, this.now());
+      this.state.queue = r.queue;
+      if (r.lost) this.state.snapshotFor = null; // only scores/achievements were dropped: a snapshot carries them
+    }
   }
 
   private afterLocalChange(at: number, save = true): void {
@@ -434,6 +545,7 @@ export class SClient {
   private saveSoon(): void {
     if (this.saveTimer != null || this.destroyed) return;
     this.saveTimer = this.timer(() => { this.saveTimer = null; void this.persist(); }, 1000);
+    if (this.saveTimer == null) void this.persist(); // no timer available: save right away instead of never
   }
 
   private scheduleRetry(ms: number): void {
@@ -447,11 +559,15 @@ export class SClient {
 
   private timer(cb: () => void, ms: number): unknown {
     if (this.opts.setTimer) return this.opts.setTimer(cb, ms);
-    return window.setTimeout(cb, ms); // popout-safe; tests inject setTimer
+    try {
+      return window.setTimeout(cb, ms); // popout-safe; tests inject setTimer
+    } catch {
+      return null; // no window (a game's tests in plain Node): no retry timer, nothing else is affected
+    }
   }
   private clear(h: unknown): void {
     if (this.opts.clearTimer) this.opts.clearTimer(h);
-    else window.clearTimeout(h as number);
+    else if (h != null) { try { window.clearTimeout(h as number); } catch { /* no window */ } }
   }
 
   private safe(fn: () => void): void {
@@ -461,6 +577,29 @@ export class SClient {
   private log(...a: unknown[]): void {
     (this.opts.log ?? console.warn)(...a);
   }
+}
+
+/**
+ * Which account a new result belongs to (exported for tests).
+ * - toggle off or never linked: none (unassigned);
+ * - OBSIGAMA absent, offline or without a server: the linked account (offline play; nothing can be sent to
+ *   another account meanwhile, events only ever go to the account key they carry);
+ * - signed out, or another account signed in: none. Never into the previous account's queue by itself.
+ */
+export function accountForNewEvents(connect: boolean, linked: string | null, ps: PlatformStatus | null): string | null {
+  if (!connect || linked == null) return null;
+  if (!ps || !ps.enabled || !ps.configured) return linked;
+  if (!ps.signedIn || !ps.userId) return null;
+  return sameAccount(linked, ps) ? accountKeyOf(ps) : null;
+}
+
+function accountKeyOf(ps: PlatformStatus): string | null {
+  return ps.accountKey ?? ps.userId ?? null;
+}
+/** Stored id (account key or, from older versions, a bare user id) refers to the account in `ps`. */
+function sameAccount(stored: string | null | undefined, ps: PlatformStatus): boolean {
+  if (stored == null) return false;
+  return stored === accountKeyOf(ps) || (ps.userId != null && stored === ps.userId);
 }
 
 /** How far unsent deltas of a stat may be merged: never past the per-event cap the server applies. */
