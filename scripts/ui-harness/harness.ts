@@ -173,6 +173,7 @@ const scenarios: Record<string, { sc: Scenario; route?: any; prefs?: any; lang?:
   "qa-library": { sc: s4, route: { section: "library" } },
   "qa-catalog": { sc: s4, route: { section: "catalog" } },
   "qa-game": { sc: { ...s4, news: v9() }, route: { section: "game", gameId: "hellvault", gameTab: "about" } },
+  "qa-game-mog": { sc: { ...s4, news: v9() }, route: { section: "game", gameId: "mini-old-games", gameTab: "about" } },
   "qa-game-updates": { sc: { ...s4, news: v9() }, route: { section: "game", gameId: "hellvault", gameTab: "updates" } },
   "qa-game-reviews": { sc: s4, route: { section: "game", gameId: "hellvault", gameTab: "reviews" } },
   "qa-friends": { sc: s4, route: { section: "friends" } },

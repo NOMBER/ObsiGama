@@ -2,6 +2,19 @@
 
 Updated after every stage. Newest first.
 
+## Mini Old Games icon replacement (same branch, PR #4, on 37669c4)
+
+- New icon: `src/assets/games/mini-old-games.webp` (128×128, the illustration provided by the owner, unchanged bytes).
+- Single resolver: `gameArt()` in `src/ui/components.ts` uses `LOCAL_ICONS[game.id]` (`src/ui/assets.ts`) before the
+  server `icon_url`. Key = canonical game id `mini-old-games` (plugin id `good-old-games` is not used). Library grid /
+  list, Catalog, Home, Profile (game cards, showcase), Game page header and News all render through `gameArt`.
+- Cache: the bundled icon is inlined into `main.js` as a `data:` URL, so there is no network request and no
+  Obsidian/Electron image cache entry; updating the plugin replaces it. Production `games.icon_url` still points to
+  `game-icons/games/mini-old-games.webp` (old art) but is only a fallback for ids without a bundled icon; no server
+  change needed.
+- Tests: `test/game-icons.dom.test.ts`. `vitest.config.mts` inlines `.webp` as data URLs like esbuild does, so DOM
+  tests see the bundled icons.
+
 ## UI & UX quality pass (same branch, PR #4, on 0558a57)
 
 After the owner's manual test of Stage IV-A in Obsidian. Client only: no migration, no server function, no SQL
