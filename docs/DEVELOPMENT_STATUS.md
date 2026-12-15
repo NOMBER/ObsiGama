@@ -2,6 +2,79 @@
 
 Updated after every stage. Newest first.
 
+## Stage IV-A.1: Reliability & release readiness (same branch, PR #4)
+
+Owner confirmed in real Obsidian: new Mini Old Games icon, earlier UI fixes, profile layout, Stage IV-A on schema v7.
+Everything below was checked with automated tests, headless tools and local Postgres only, **not in Obsidian**.
+
+### PR chain (all open, none merged)
+
+| PR | Branch | Depends on |
+|---|---|---|
+| #1 | `stage-1-reliability-security` | `main` |
+| #2 | `stage-2-global-redesign` | contains #1 |
+| #3 | `stage-3-game-pages-profiles` | contains #2 |
+| #4 | `stage-4-news-community` | contains #3 |
+
+The chain is linear (each branch contains the previous one). A local simulation of merging #1 → #2 → #3 → #4 into
+`main` (scratch worktree, not pushed) had no conflicts and ended identical to the PR #4 head. Future merge order:
+#1, then #2, then #3, then #4 (or merge only #4 after review, since it contains all earlier work; the owner's call).
+Plugin versions: main 1.1.0, #1 1.2.0, #2–#4 2.0.0. SDK: main 0.1.1, #1–#4 0.2.0. `main` has no branch protection.
+
+### GitGuardian
+
+Cause: two test fixtures from Stage I, detector "Username Password": incident 42890898 (`test/sign-out.test.ts`,
+commit bcdc69a) and 42890899 (`test/auth-form.test.ts`, commit c7b0d26). Fake accounts on `@x.test`, no real secret.
+No other real secret found in the history (only the public publishable key and deliberately invalid test keys).
+Fix: fixtures are generated at runtime; committed on PR #1 (9721471) and carried forward by normal merge commits
+into #2, #3, #4. The first fix commit itself raised a new incident 43322421 (the generated value next to a
+`password:` key); a second commit (71c8320) renamed the fake server's field. Current files contain no password literal.
+**The check stays red on all four PRs**: GitGuardian scans every commit of the PR range, and the old commits still
+contain the literals. History is not rewritten (no force-push). To turn the check green the owner decides in the
+GitGuardian dashboard whether to resolve the incidents (with a justification); this was not done here.
+One more test literal (`pass.value = "hunter2"`, `test/hub-view.dom.test.ts`, from Stage II, 88ac4db) is not flagged.
+
+### HELLVAULT runs / playtime = 0 (NomberTest)
+
+Reproduced with the real HELLVAULT glue + vendored SDK 0.1.0 against local Postgres v7
+(`scripts/integration/scenarios.mjs`). Root cause: **SDK 0.1.x drops queued run events when it sends its snapshot.**
+`replaceWithSnapshot()` (0.1.x `queue.ts`) keeps only events already sent once. The snapshot carries stats and
+achievements but no sessions, and profile runs / playtime come only from `play_sessions` (session events).
+So runs and playtime are lost whenever runs were queued before the first snapshot of an account:
+- the game was played before "Connect to OBSIGAMA" was switched on, then connected (scenario 2): profile runs 0,
+  playtime 0, while stats (`runs`, `playtime_ms`, kills) and achievements arrive through the snapshot;
+- same for Mini Old Games with SDK 0.1.1.
+Connected from the start, offline play, hub missing, restart with unsent queue: counted correctly.
+Second, separate cause in HELLVAULT only: a run counts only when it ends (arena death, linear / story win). Quitting
+mid-run, closing the tab or Obsidian sends play time as a stat but no session, so profile runs stay 0 and profile
+playtime does not grow (scenario 5). Mini Old Games counts an abandoned run as a run.
+SDK 0.2.0 fixes the first cause (scenario 2 gives runs 2, playtime 120000 for both games). The server and the hub are
+not at fault; nothing was changed there. Old missing runs are not backfilled (owner rule).
+
+### SDK versions and upgrade check
+
+HELLVAULT `main` 8048a4c vendors SDK **0.1.0**; Mini Old Games `main` 2b5e7dd vendors SDK **0.1.1**.
+SDK 0.2.0 from Stage I (`stage-1-reliability-security`, packages/sdk tree identical on PR #4) was put into isolated
+copies (`/workspace/iso2-*`). Both build. Without test changes: HELLVAULT 14/15, Mini Old Games test15 fails (both
+because of the new `.bak` file; MOG also expects the old snapshot value). With the test-only changes from
+`docs/GAME_SDK_UPGRADE_PLAN.md`: HELLVAULT 15/15, MOG 84/84 unit + all integration suites. Diffs:
+`/workspace/og-sdk-upgrade-diffs/` (not pushed).
+Upgrade 0.1.x → 0.2.0 with an unsent queue: the old queue has no account tag, so 0.2.0 treats it as **unassigned**.
+It is kept (not deleted, not sent to anyone) and reaches the server only after the player chooses "Add to @user"
+(`assignUnassigned`), then exactly once. Saves / stats / achievements were kept in the checks.
+
+### Integration checks (`scripts/integration/`, local Postgres v7)
+
+One run, several runs, playtime, achievements, offline then sync, restart with unsent queue, A → B → A, sign out,
+SDK upgrade with old state: run for both games, old and new SDK. Old SDK: B's run played after A → B is lost
+(snapshot drop) and B gets nothing; signed-out run goes to the next account that signs in. SDK 0.2.0: B's run reaches
+B after B's own "Sync now" (interactive link), signed-out / switched results stay unassigned until assigned; no
+cross-account delivery.
+
+### v8 / v9
+
+See `docs/SERVER_ACCEPTANCE_V8_V9.md`. Both drafts pass their local tests, reruns and rollbacks. Order v8 → v9.
+
 ## Mini Old Games icon replacement (same branch, PR #4, on 37669c4)
 
 - New icon: `src/assets/games/mini-old-games.webp` (128×128, the illustration provided by the owner, unchanged bytes).
