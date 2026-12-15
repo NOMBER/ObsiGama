@@ -51,6 +51,9 @@ vi.mock("obsidian", () => ({
 import { Backend } from "../src/backend";
 import { DEFAULT_SUPABASE_URL } from "../src/brand";
 import { sessionKeyFor } from "../src/server";
+import { randomBytes } from "node:crypto";
+// Test-only sign-in fixtures, generated per run: no password literal in the repository (GitGuardian incidents 42890898).
+const PW = { alice: randomBytes(12).toString("hex"), bob: randomBytes(12).toString("hex"), carol: randomBytes(12).toString("hex"), dave: randomBytes(12).toString("hex") };
 
 const KEY = sessionKeyFor(DEFAULT_SUPABASE_URL);
 const alive: Backend[] = [];
@@ -84,8 +87,8 @@ function reset(): void {
   net.requests.length = 0;
   signupMode = "confirm";
   for (const k of Object.keys(accounts)) delete accounts[k];
-  accounts["a@x.test"] = { id: "id-alice", username: "alice", password: "pw-alice", confirmed: true };
-  accounts["b@x.test"] = { id: "id-bob", username: "bob", password: "pw-bobby", confirmed: true };
+  accounts["a@x.test"] = { id: "id-alice", username: "alice", password: PW.alice, confirmed: true };
+  accounts["b@x.test"] = { id: "id-bob", username: "bob", password: PW.bob, confirmed: true };
 }
 afterEach(() => { alive.splice(0).forEach((b) => b.teardown()); });
 
@@ -94,7 +97,7 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     reset();
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     expect(b.status()).toMatchObject({ signedIn: true, username: "alice" });
     expect(p.store.has(KEY)).toBe(true);
@@ -114,7 +117,7 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     reset();
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     net.down = true;
     await b.signOut();
@@ -133,7 +136,7 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     reset();
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     await b.signOut();
     const out = net.requests.filter((r) => r.path === "/auth/v1/logout");
@@ -144,14 +147,14 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     reset();
     const p = plugin();
     let b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     const keyA = b.status().accountKey;
     expect(b.status().username).toBe("alice");
     await b.signOut();
     expect(b.status()).toMatchObject({ signedIn: false, username: null, userId: null });
 
-    await b.signIn("b@x.test", "pw-bobby");
+    await b.signIn("b@x.test", PW.bob);
     await settle();
     expect(b.status()).toMatchObject({ signedIn: true, username: "bob" });
     expect(b.status().accountKey).not.toBe(keyA);
@@ -166,7 +169,7 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     b = await p.start(); // restart signed out
     expect(b.status().signedIn).toBe(false);
 
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     expect(b.status()).toMatchObject({ signedIn: true, username: "alice", accountKey: keyA });
     net.requests.length = 0;
@@ -178,7 +181,7 @@ describe("sign-out and restart (session lives in plugin data, never in localStor
     reset();
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     const before = b.epoch.current;
     await b.signOut();
@@ -191,11 +194,11 @@ describe("sign-up during an active session / email confirmation", () => {
     reset();
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
     const seen: string[] = [];
     b.onChange(() => seen.push(`${b.status().signedIn}:${b.status().username}`));
-    const r = await b.signUp("c@x.test", "pw-carol", "carol");
+    const r = await b.signUp("c@x.test", PW.carol, "carol");
     await settle();
     expect(r).toBe("confirm-email");
     expect(b.status()).toMatchObject({ signedIn: false, username: null, userId: null, accountKey: null });
@@ -208,12 +211,12 @@ describe("sign-up during an active session / email confirmation", () => {
     reset();
     const p = plugin();
     const b = await p.start();
-    expect(await b.signUp("c@x.test", "pw-carol", "carol")).toBe("confirm-email");
+    expect(await b.signUp("c@x.test", PW.carol, "carol")).toBe("confirm-email");
     await settle();
     expect(b.status().signedIn).toBe(false);
-    await expect(b.signIn("c@x.test", "pw-carol")).rejects.toThrow(); // not confirmed yet
+    await expect(b.signIn("c@x.test", PW.carol)).rejects.toThrow(); // not confirmed yet
     accounts["c@x.test"].confirmed = true; // the player opens the link in the email
-    await b.signIn("c@x.test", "pw-carol");
+    await b.signIn("c@x.test", PW.carol);
     await settle();
     expect(b.status()).toMatchObject({ signedIn: true, username: "carol" });
   });
@@ -231,9 +234,9 @@ describe("sign-up during an active session / email confirmation", () => {
     signupMode = "auto";
     const p = plugin();
     const b = await p.start();
-    await b.signIn("a@x.test", "pw-alice");
+    await b.signIn("a@x.test", PW.alice);
     await settle();
-    expect(await b.signUp("d@x.test", "pw-dave12", "dave")).toBe("signed-in");
+    expect(await b.signUp("d@x.test", PW.dave, "dave")).toBe("signed-in");
     await settle();
     expect(b.status()).toMatchObject({ signedIn: true, username: "dave" });
     expect(b.status().userId).toBe("id-dave");
