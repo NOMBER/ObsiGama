@@ -2,12 +2,15 @@
 import { describe, expect, it } from "vitest";
 import { AuthForm, confirmEmailText } from "../src/auth-form";
 import { accountMenu, SIGNED_OUT_NOTICE, tabAfterAccountChange } from "../src/account-menu";
+import { randomBytes } from "node:crypto";
+// Test-only value typed into the form, generated per run: no password literal in the repository (GitGuardian incident 42890899).
+const TYPED_PW = randomBytes(12).toString("hex");
 
 function typed(f: AuthForm): AuthForm {
   f.setMode("signup");
   f.email = "alice@x.test";
   f.username = "alice";
-  f.password = "hunter2!";
+  f.password = TYPED_PW;
   f.msg = "Invalid login credentials";
   return f;
 }
