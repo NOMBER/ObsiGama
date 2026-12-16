@@ -1,12 +1,17 @@
 import { App, Notice, PluginSettingTab, Setting, requireApiVersion, type SettingDefinitionItem } from "obsidian";
 import { DEFAULT_SUPABASE_URL, PLATFORM_NAME } from "./brand";
-import { isSecretKey } from "./server";
+import { serverOf, syncPaused } from "./server";
 import type SPlugin from "./main";
+import { normalizeTheme, type ThemeSetting } from "./ui/theme";
+import { t, type LangSetting } from "./i18n";
 
 export interface LinkedGame {
   userId: string;
   name: string;
   linkedAt: number;
+  /** 1.2.0+: server + account (missing in 1.1 records) */
+  accountKey?: string;
+  gameId?: string;
 }
 
 export interface SSettings {
@@ -19,6 +24,15 @@ export interface SSettings {
   useRequestUrl: boolean;
   /** games the player allowed to sync, per account */
   linkedGames: Record<string, LinkedGame>;
+  /**
+   * fallbackFingerprint() of invalid custom server fields for which the player confirmed "sync to the built-in
+   * server". Empty = not confirmed: sync stays paused (see syncPaused()).
+   */
+  fallbackConfirmed: string;
+  /** hub look: ObsiGama Dark (default), ObsiGama Light, or the active Obsidian theme */
+  theme: ThemeSetting;
+  /** hub language: follow Obsidian ("auto"), English or Russian */
+  language: LangSetting;
 }
 
 export const DEFAULT_SETTINGS: SSettings = {
@@ -27,6 +41,9 @@ export const DEFAULT_SETTINGS: SSettings = {
   supabaseAnonKey: "",
   useRequestUrl: false,
   linkedGames: {},
+  fallbackConfirmed: "",
+  theme: "dark",
+  language: "auto",
 };
 
 export function normalizeSettings(raw: unknown): SSettings {
@@ -37,6 +54,9 @@ export function normalizeSettings(raw: unknown): SSettings {
     supabaseAnonKey: typeof r.supabaseAnonKey === "string" ? r.supabaseAnonKey.trim() : "",
     useRequestUrl: r.useRequestUrl === true,
     linkedGames: r.linkedGames && typeof r.linkedGames === "object" ? { ...r.linkedGames } : {},
+    fallbackConfirmed: typeof r.fallbackConfirmed === "string" ? r.fallbackConfirmed : "",
+    theme: normalizeTheme(r.theme),
+    language: r.language === "en" || r.language === "ru" ? r.language : "auto",
   };
 }
 
@@ -52,54 +72,74 @@ export class SSettingTab extends PluginSettingTab {
     const games = Object.entries(p.settings.linkedGames);
     return [
       {
-        name: "Online / sync",
-        desc: `When off, ${PLATFORM_NAME} makes no network requests at all and accepts nothing from games. Games keep working locally; their results wait until you switch this back on.`,
+        name: t("set.online"),
+        desc: t("set.onlineDesc", { brand: PLATFORM_NAME }),
         control: { type: "toggle", key: "online" },
       },
       {
         type: "group",
-        heading: "Advanced: custom server",
+        heading: t("set.appearance"),
         items: [
           {
-            name: "Official server",
-            desc: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.`,
+            name: t("set.theme"),
+            desc: t("set.themeDesc"),
+            control: { type: "dropdown", key: "theme", options: themeOptions() },
           },
           {
-            name: "Supabase project URL",
-            desc: "Project Settings → API → Project URL.",
+            name: t("set.language"),
+            desc: t("set.languageDesc"),
+            control: { type: "dropdown", key: "language", options: languageOptions() },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: t("set.server"),
+        items: [
+          {
+            name: t("set.official"),
+            desc: t("set.officialDesc", { brand: PLATFORM_NAME }),
+          },
+          {
+            name: t("set.serverInUse"),
+            desc: serverLine(p.settings),
+          },
+          {
+            name: t("set.url"),
+            desc: t("set.urlDesc"),
             control: { type: "text", key: "supabaseUrl", placeholder: DEFAULT_SUPABASE_URL },
           },
           {
-            name: "Supabase publishable (anon) key",
-            desc: "Project Settings → API keys → publishable key. Never paste a secret or service_role key here.",
+            name: t("set.key"),
+            desc: t("set.keyDesc"),
             control: { type: "secret", key: "supabaseAnonKey" },
           },
           {
-            name: "Apply server settings",
-            desc: "Reconnects with the server above (or the official one when the fields are empty).",
+            name: t("set.apply"),
+            desc: t("set.applyDesc"),
             action: () => { void this.applyServer(); },
           },
         ],
       },
       {
         type: "group",
-        heading: "Account",
+        heading: t("set.account"),
         items: [
           {
-            name: st.signedIn ? `Signed in as @${st.username ?? "…"}` : "Not signed in",
-            desc: st.signedIn ? "" : `Open the ${PLATFORM_NAME} hub to sign in or create an account.`,
+            name: st.signedIn ? t("account.signedInAs", { name: st.username ?? "…" }) : t("set.notSignedIn"),
+            desc: st.signedIn ? "" : t("set.openHubToSignIn", { brand: PLATFORM_NAME }),
             action: () => { void this.onAccount(); },
           },
         ],
       },
       {
         type: "list",
-        heading: "Connected games",
-        emptyState: `No game has connected yet. Turn on "Connect to ${PLATFORM_NAME}" in a game's settings.`,
-        items: games.map(([id, g]) => ({
-          name: g.name || id,
-          desc: `Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`,
-          action: () => { p.api.unlink(id); this.refresh(); },
+        heading: t("set.connected"),
+        emptyState: t("set.noConnected", { brand: PLATFORM_NAME }),
+        items: games.map(([key, g]) => ({
+          name: g.name || g.gameId || key,
+          desc: t("set.allowed", { date: new Date(g.linkedAt).toLocaleDateString() }) + (isOtherAccount(g, st) ? t("set.otherAccount") : ""),
+          action: () => { p.api.unlinkKey(key); this.refresh(); },
         })),
       },
     ];
@@ -113,6 +153,19 @@ export class SSettingTab extends PluginSettingTab {
     const p = this.plugin;
     if (key === "online") {
       await p.setOnline(Boolean(value));
+      return;
+    }
+    if (key === "theme") {
+      p.settings.theme = normalizeTheme(value);
+      await p.saveSettings(false);
+      p.refreshHub();
+      return;
+    }
+    if (key === "language") {
+      p.settings.language = value === "en" || value === "ru" ? value : "auto";
+      await p.saveSettings(false);
+      p.refreshHub();
+      this.refresh();
       return;
     }
     if (key === "supabaseUrl" || key === "supabaseAnonKey") {
@@ -133,12 +186,11 @@ export class SSettingTab extends PluginSettingTab {
 
   private async applyServer(): Promise<void> {
     const p = this.plugin;
-    if (isSecretKey(p.settings.supabaseAnonKey)) {
-      new Notice("That looks like a secret key. Use the publishable key.");
-      return;
-    }
+    const srv = serverOf(p.settings);
     await p.saveSettings(true);
-    new Notice(`${PLATFORM_NAME}: server settings applied`);
+    // incomplete or invalid custom fields never leave the hub without a server: the built-in one is used meanwhile
+    new Notice(srv.problem ? t("set.appliedProblem", { brand: PLATFORM_NAME, problem: srv.problem }) : t(srv.custom ? "set.appliedYours" : "set.appliedOfficial", { brand: PLATFORM_NAME }), srv.problem ? 10000 : 4000);
+    this.refresh();
   }
 
   private async onAccount(): Promise<void> {
@@ -158,48 +210,87 @@ export class SSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     new Setting(containerEl)
-      .setName("Online / sync")
-      .setDesc(`When off, ${PLATFORM_NAME} makes no network requests at all and accepts nothing from games. Games keep working locally; their results wait until you switch this back on.`)
+      .setName(t("set.online"))
+      .setDesc(t("set.onlineDesc", { brand: PLATFORM_NAME }))
       .addToggle((t) => t.setValue(p.settings.online).onChange(async (v) => {
         await p.setOnline(v);
       }));
 
-    new Setting(containerEl).setName("Advanced: custom server").setHeading();
-    containerEl.createEl("p", { cls: "setting-item-description", text: `Leave both fields empty to use the official ${PLATFORM_NAME} server. Only for people running their own copy of the backend.` });
+    new Setting(containerEl).setName(t("set.appearance")).setHeading();
+    new Setting(containerEl).setName(t("set.theme")).setDesc(t("set.themeDesc"))
+      .addDropdown((d) => d.addOptions(themeOptions()).setValue(p.settings.theme).onChange(async (v) => {
+        p.settings.theme = normalizeTheme(v);
+        await p.saveSettings(false);
+        p.refreshHub();
+      }));
+    new Setting(containerEl).setName(t("set.language")).setDesc(t("set.languageDesc"))
+      .addDropdown((d) => d.addOptions(languageOptions()).setValue(p.settings.language).onChange(async (v) => {
+        p.settings.language = v === "en" || v === "ru" ? v : "auto";
+        await p.saveSettings(false);
+        p.refreshHub();
+        this.renderLegacy();
+      }));
+
+    new Setting(containerEl).setName(t("set.server")).setHeading();
+    containerEl.createEl("p", { cls: "setting-item-description", text: t("set.officialDesc", { brand: PLATFORM_NAME }) });
+    new Setting(containerEl).setName(t("set.serverInUse")).setDesc(serverLine(p.settings));
     new Setting(containerEl)
-      .setName("Supabase project URL")
-      .setDesc("Project Settings → API → Project URL.")
+      .setName(t("set.url"))
+      .setDesc(t("set.urlDesc"))
       .addText((t) => t.setPlaceholder(DEFAULT_SUPABASE_URL).setValue(p.settings.supabaseUrl)
         .onChange(async (v) => { p.settings.supabaseUrl = v.trim(); await p.saveSettings(false); }));
     new Setting(containerEl)
-      .setName("Supabase publishable (anon) key")
-      .setDesc("Project Settings → API keys → publishable key. Never paste a secret or service_role key here.")
+      .setName(t("set.key"))
+      .setDesc(t("set.keyDesc"))
       .addText((t) => {
         t.inputEl.type = "password";
         t.setPlaceholder("sb_publishable_…").setValue(p.settings.supabaseAnonKey).onChange(async (v) => { p.settings.supabaseAnonKey = v.trim(); await p.saveSettings(false); });
       });
     new Setting(containerEl)
-      .setName("Apply server settings")
-      .setDesc("Reconnects with the server above (or the official one when the fields are empty).")
-      .addButton((b) => b.setButtonText("Apply").onClick(() => { void this.applyServer(); }));
+      .setName(t("set.apply"))
+      .setDesc(t("set.applyDesc"))
+      .addButton((b) => b.setButtonText(t("set.applyBtn")).onClick(() => { void this.applyServer(); }));
 
-    new Setting(containerEl).setName("Account").setHeading();
+    new Setting(containerEl).setName(t("set.account")).setHeading();
     const st = p.backend.status();
     new Setting(containerEl)
-      .setName(st.signedIn ? `Signed in as @${st.username ?? "…"}` : "Not signed in")
-      .setDesc(st.signedIn ? "" : `Open the ${PLATFORM_NAME} hub to sign in or create an account.`)
+      .setName(st.signedIn ? t("account.signedInAs", { name: st.username ?? "…" }) : t("set.notSignedIn"))
+      .setDesc(st.signedIn ? "" : t("set.openHubToSignIn", { brand: PLATFORM_NAME }))
       .addButton((b) => st.signedIn
-        ? b.setButtonText("Sign out").onClick(async () => { await p.backend.signOut(); this.refresh(); })
-        : b.setButtonText(`Open ${PLATFORM_NAME}`).setCta().onClick(() => p.openHub()));
+        ? b.setButtonText(t("account.signOut")).onClick(async () => { await p.backend.signOut(); this.refresh(); })
+        : b.setButtonText(t("set.openHub", { brand: PLATFORM_NAME })).setCta().onClick(() => p.openHub()));
 
-    new Setting(containerEl).setName("Connected games").setHeading();
+    new Setting(containerEl).setName(t("set.connected")).setHeading();
     const games = Object.entries(p.settings.linkedGames);
-    if (!games.length) containerEl.createEl("p", { cls: "setting-item-description", text: "No game has connected yet. Turn on \"Connect to " + PLATFORM_NAME + "\" in a game's settings." });
-    for (const [id, g] of games) {
+    if (!games.length) containerEl.createEl("p", { cls: "setting-item-description", text: t("set.noConnected", { brand: PLATFORM_NAME }) });
+    for (const [key, g] of games) {
       new Setting(containerEl)
-        .setName(g.name || id)
-        .setDesc(`Allowed ${new Date(g.linkedAt).toLocaleDateString()}${g.userId !== st.userId ? " (for another account)" : ""}`)
-        .addButton((b) => b.setButtonText("Disconnect").onClick(() => { p.api.unlink(id); this.refresh(); }));
+        .setName(g.name || g.gameId || key)
+        .setDesc(t("set.allowed", { date: new Date(g.linkedAt).toLocaleDateString() }) + (isOtherAccount(g, st) ? t("set.otherAccount") : ""))
+        .addButton((b) => b.setButtonText(t("set.disconnect")).onClick(() => { p.api.unlinkKey(key); this.refresh(); }));
     }
   }
+}
+
+/** One line for settings: which server is used, and why the custom fields are ignored if they are. */
+export function serverLine(s: { supabaseUrl: string; supabaseAnonKey: string; fallbackConfirmed?: string }): string {
+  const srv = serverOf(s);
+  if (srv.custom) return t("set.lineYours", { url: srv.url });
+  if (srv.problem) {
+    const sync = syncPaused(s) ? t("set.linePaused") : t("set.lineConfirmed");
+    return t("set.lineProblem", { problem: srv.problem.replace(/ Using the built-in .*$/, ""), sync });
+  }
+  return t("set.lineOfficial", { brand: PLATFORM_NAME });
+}
+
+function isOtherAccount(g: LinkedGame, st: { userId: string | null; accountKey: string | null }): boolean {
+  return g.accountKey ? g.accountKey !== st.accountKey : g.userId !== st.userId;
+}
+
+function themeOptions(): Record<string, string> {
+  return { dark: t("set.themeDark"), light: t("set.themeLight"), native: t("set.themeNative") };
+}
+
+function languageOptions(): Record<string, string> {
+  return { auto: t("set.langAuto"), en: "English", ru: "Русский" };
 }
