@@ -1,6 +1,6 @@
 // Offline sync queue. Pure functions, no timers, no I/O.
 //
-// Guarantees (SDK 0.2.0):
+// Guarantees (SDK 0.2.0; 0.2.1 adds operation ids, see `ops` in QueueMeta):
 // - Nothing that counts (runs, playtime, sum/count deltas) is ever dropped. When the queue gets long, unsent events
 //   are rolled up (runs per client day, deltas per stat with a run count `n`), never discarded.
 // - Every event keeps its idempotency key once it was handed to the hub (`sent`), so a lost response is retried
@@ -45,6 +45,12 @@ export interface QueueRules {
   boardSort?(lb: string): "asc" | "desc" | undefined;
 }
 
+/** Union of the operation ids two merged events carry (SDK 0.2.1), so an operation counts as pending until sent. */
+function opsOf(a: SyncEvent, b: SyncEvent): { ops?: string[] } {
+  if (!a.ops?.length && !b.ops?.length) return {};
+  return { ops: [...new Set([...(a.ops ?? []), ...(b.ops ?? [])])] };
+}
+
 const runs = (e: SyncEvent): number => (e.type === "stat" ? Math.max(1, Math.floor(e.payload.n ?? 1)) : 1);
 
 /**
@@ -67,7 +73,7 @@ export function compact(q: SyncEvent[], mergeCap: (id: string) => number | boole
           const prev = out[i] as Extract<SyncEvent, { type: "stat" }>;
           const sum = (prev.payload.value as number) + e.payload.value;
           if (sum <= cap) {
-            out[i] = { ...prev, at: e.at, payload: { id: prev.payload.id, value: sum, n: runs(prev) + runs(e) } };
+            out[i] = { ...prev, ...opsOf(prev, e), at: e.at, payload: { id: prev.payload.id, value: sum, n: runs(prev) + runs(e) } };
             continue;
           }
         }
@@ -101,7 +107,10 @@ export function relieve(q: SyncEvent[], rules: QueueRules, now: number, max = MA
     const put = (key: string, e: SyncEvent, merge: (prev: SyncEvent, e: SyncEvent) => SyncEvent) => {
       const i = slot.get(key);
       if (i == null) { slot.set(key, out.length); out.push(e); return; }
-      out[i] = merge(out[i]!, e);
+      const prev = out[i]!;
+      const m = merge(prev, e);
+      // the kept event also stands for the operations of the one it replaced (best score, newest value, …)
+      out[i] = prev.ops?.length || e.ops?.length ? { ...m, ...opsOf(prev, e) } : m;
     };
     for (const e of q) {
       if (e.sent) { out.push(e); continue; }
@@ -111,11 +120,11 @@ export function relieve(q: SyncEvent[], rules: QueueRules, now: number, max = MA
         const dur = e.type === "session" ? e.payload.durationMs : e.payload.durationMs;
         const longest = e.type === "session" ? e.payload.durationMs : e.payload.longestMs;
         const day = e.type === "session" ? utcDay(e.at) : e.payload.day;
-        const roll: SyncEvent = { idem: e.idem, at: e.at, type: "sessions", acct: e.acct ?? null, payload: { count, durationMs: dur, longestMs: longest, day } };
+        const roll: SyncEvent = { idem: e.idem, at: e.at, type: "sessions", acct: e.acct ?? null, ...(e.ops ? { ops: e.ops } : {}), payload: { count, durationMs: dur, longestMs: longest, day } };
         put(`s|${acct}|${byDay ? day : ""}`, roll, (prev, cur) => {
           const a = prev as Extract<SyncEvent, { type: "sessions" }>, b = cur as Extract<SyncEvent, { type: "sessions" }>;
           return {
-            ...a, idem: newIdem(now), at: Math.max(a.at, b.at),
+            ...a, ...opsOf(a, b), idem: newIdem(now), at: Math.max(a.at, b.at),
             payload: {
               count: a.payload.count + b.payload.count,
               durationMs: a.payload.durationMs + b.payload.durationMs,
@@ -136,7 +145,7 @@ export function relieve(q: SyncEvent[], rules: QueueRules, now: number, max = MA
             const n = Math.min(runs(a) + runs(b), MAX_RUNS_PER_EVENT);
             // each run was already capped locally; keep the server-side bound value <= n * cap
             const value = Math.min((a.payload.value as number) + (b.payload.value as number), n * cap);
-            return { ...a, idem: newIdem(now), at: Math.max(a.at, b.at), payload: { id, value, n } };
+            return { ...a, ...opsOf(a, b), idem: newIdem(now), at: Math.max(a.at, b.at), payload: { id, value, n } };
           });
           continue;
         }
@@ -171,7 +180,7 @@ export function relieve(q: SyncEvent[], rules: QueueRules, now: number, max = MA
     // a merged sessions roll-up of exactly one run is still a plain session
     return out.filter((e): e is SyncEvent => e != null).map((e) =>
       !e.sent && e.type === "sessions" && e.payload.count === 1
-        ? { idem: e.idem, at: e.at, type: "session" as const, acct: e.acct ?? null, payload: { durationMs: e.payload.durationMs } }
+        ? { idem: e.idem, at: e.at, type: "session" as const, acct: e.acct ?? null, ...(e.ops ? { ops: e.ops } : {}), payload: { durationMs: e.payload.durationMs } }
         : e,
     );
   };
@@ -255,7 +264,7 @@ function child(e: SyncEvent, i: number, total: number, cap: number | false): Wir
 }
 
 export function toWire(e: SyncEvent): WireEvent {
-  const { sent: _s, acct: _a, mode: _m, part: _p, total: _t, ...w } = e;
+  const { sent: _s, acct: _a, mode: _m, part: _p, total: _t, ops: _o, ...w } = e;
   return w;
 }
 
