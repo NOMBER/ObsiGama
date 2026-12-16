@@ -26,13 +26,15 @@ export interface LocalState {
   lastError: string | null;
   /** account-wide values from the last successful sync */
   server: Record<string, StatValue>;
+  /** ids of operations already applied by endRun({ opId }) (newest last, at most MAX_DONE_OPS) */
+  ops: string[];
 }
 
 export function emptyState(): LocalState {
   return {
     v: 1, connect: false, linkedUserId: null, snapshotFor: null, linkDenied: false,
     stats: {}, statAt: {}, achievements: {}, best: {}, queue: [], attempts: 0,
-    lastSyncAt: null, lastError: null, server: {},
+    lastSyncAt: null, lastError: null, server: {}, ops: [],
   };
 }
 
@@ -56,6 +58,7 @@ export function normalizeState(raw: unknown): LocalState {
   s.lastSyncAt = finite(raw.lastSyncAt) ? raw.lastSyncAt : null;
   s.lastError = typeof raw.lastError === "string" ? raw.lastError : null;
   if (isObj(raw.server)) for (const [k, v] of Object.entries(raw.server)) if (finite(v) || typeof v === "string") s.server[k] = v;
+  if (Array.isArray(raw.ops)) s.ops = raw.ops.filter((x): x is string => typeof x === "string").slice(-500);
   return s;
 }
 

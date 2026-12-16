@@ -55,7 +55,23 @@ export interface RunResult {
   scores?: Record<string, number>;
   /** claim-type achievements the game unlocked during this run */
   achievements?: string[];
+  /**
+   * Optional id of this logical operation (for example `<game>:<runId>:final`, 1-48 characters).
+   * With it, endRun() is idempotent: the events get keys derived from the id (the server deduplicates resends by key),
+   * and a second endRun() with the same id is ignored locally. The id is stored in the same file write as the events.
+   */
+  opId?: string;
 }
+
+/** What endRun() did. `saved: false` means the local file could not be written (the events are only in memory). */
+export interface EndRunResult {
+  queued: boolean;
+  duplicate: boolean;
+  saved: boolean;
+}
+/** Completed operation ids kept for local deduplication. */
+export const MAX_DONE_OPS = 500;
+const OP_ID = /^[A-Za-z0-9:_.\-]{1,48}$/;
 
 export interface SClientOptions {
   plugin: PluginLike;
@@ -163,33 +179,48 @@ export class SClient {
    * sends them right away in one request. If OBSIGAMA is off or offline they wait in the queue
    * and go out with the next run or when OBSIGAMA comes back. Never throws.
    */
-  async endRun(r: RunResult): Promise<void> {
+  async endRun(r: RunResult): Promise<EndRunResult> {
     try {
+      const op = r.opId != null && OP_ID.test(r.opId) ? r.opId : null;
+      if (r.opId != null && !op) this.log(`[OBSIGAMA SDK] invalid opId "${String(r.opId).slice(0, 60)}" (ignored)`);
+      if (op && this.state.ops.includes(op)) return { queued: false, duplicate: true, saved: true };
       const at = this.now();
       const ev: SyncEvent[] = [];
+      // deterministic keys for an operation id: the same logical operation always carries the same keys
+      let n = 0;
+      const key = () => (op ? `${op}#${n++}` : newIdem(at));
       const dur = r.durationMs != null && Number.isFinite(r.durationMs) ? Math.max(0, Math.round(r.durationMs)) : 0;
-      ev.push({ idem: newIdem(at), at, type: "session", payload: { durationMs: dur } });
-      for (const [id, v] of Object.entries(r.stats ?? {})) {
-        if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: newIdem(at), at, type: "stat", payload: { id, value: v } });
+      ev.push({ idem: key(), at, type: "session", payload: { durationMs: dur } });
+      for (const [id, v] of Object.entries(r.stats ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: key(), at, type: "stat", payload: { id, value: v } });
         else this.log(`[OBSIGAMA SDK] unknown or invalid stat "${id}"`);
       }
-      for (const [lb, v] of Object.entries(r.scores ?? {})) {
-        if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: newIdem(at), at, type: "score", payload: { lb, value: v } });
+      for (const [lb, v] of Object.entries(r.scores ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: key(), at, type: "score", payload: { lb, value: v } });
         else this.log(`[OBSIGAMA SDK] invalid score for "${lb}"`);
       }
-      for (const id of r.achievements ?? []) {
+      for (const id of [...(r.achievements ?? [])].sort()) {
         if (applyAchievement(this.state, this.manifest, id, at)) {
-          ev.push({ idem: newIdem(at), at, type: "achievement", payload: { id, unlockedAt: at } });
+          ev.push({ idem: key(), at, type: "achievement", payload: { id, unlockedAt: at } });
           this.emit("achievement", { id, source: "local" });
         }
       }
       this.queue(ev);
+      // the operation id is written in the same file write as its events: both or neither reach the disk
+      if (op) this.state.ops = [...this.state.ops, op].slice(-MAX_DONE_OPS);
       this.afterLocalChange(at, false);
-      await this.persist();
+      const saved = await this.persist();
       if (this.state.connect) await this.flush();
+      return { queued: true, duplicate: false, saved };
     } catch (e) {
       this.log("[OBSIGAMA SDK] endRun failed", e);
+      return { queued: false, duplicate: false, saved: false };
     }
+  }
+
+  /** True if endRun() with this operation id was already applied on this device (see RunResult.opId). */
+  hasOp(opId: string): boolean {
+    return this.state.ops.includes(opId);
   }
 
   /**
@@ -536,10 +567,12 @@ export class SClient {
     }
   }
 
-  private persist(): Promise<void> {
+  /** Resolves true when written, false when the write failed (logged; never reported as saved). */
+  private persist(): Promise<boolean> {
     const snapshot = JSON.parse(JSON.stringify(this.state)) as LocalState;
-    this.saving = this.saving.then(() => this.storage.save(snapshot)).catch((e) => this.log("[OBSIGAMA SDK] save failed", e));
-    return this.saving;
+    const write = this.saving.then(() => this.storage.save(snapshot)).then(() => true, (e) => { this.log("[OBSIGAMA SDK] save failed", e); return false; });
+    this.saving = write.then(() => undefined);
+    return write;
   }
 
   private saveSoon(): void {
