@@ -13,7 +13,7 @@ export const PLATFORM_UNLOAD_EVENT = "obsigama:unload";
 /** Bump only on breaking changes of PlatformAPI. Additions (optional fields, features) keep version 1. */
 export const PROTOCOL_VERSION = 1;
 /** Version of this SDK, sent with every batch so the hub can tell old and new games apart. */
-export const SDK_VERSION = "0.2.0";
+export const SDK_VERSION = "0.2.1";
 /**
  * Optional capabilities a hub may list in `PlatformAPI.features`.
  * - `batched-events`: the server accepts `sessions` roll-ups and `stat` events with `n` (several runs in one event).
@@ -33,6 +33,7 @@ export type StatValue = number | string;
  *   `null`/missing = not assigned yet; it goes to the next account the player allows (with consent).
  * - `mode`/`part`/`total`: how a multi-run event went out ("whole" to a hub with `batched-events`,
  *   "split" into `total` per-run events `idem.0` … `idem.{total-1}`, of which `part` are acknowledged).
+ * - `ops` (SDK 0.2.1): ids of the endRun({ opId }) operations whose results this event carries (several after a merge).
  */
 export interface QueueMeta {
   sent?: boolean;
@@ -40,6 +41,7 @@ export interface QueueMeta {
   mode?: "whole" | "split";
   part?: number;
   total?: number;
+  ops?: string[];
 }
 
 export type SyncEvent = (

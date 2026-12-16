@@ -26,13 +26,18 @@ export interface LocalState {
   lastError: string | null;
   /** account-wide values from the last successful sync */
   server: Record<string, StatValue>;
+  /**
+   * SDK 0.2.1: operations applied by endRun({ opId }): fingerprint of the result (`h`) and the client time it was
+   * recorded (`at`). See SClient.pruneOps() for how long they are kept.
+   */
+  ops: Record<string, { h: string; at: number }>;
 }
 
 export function emptyState(): LocalState {
   return {
     v: 1, connect: false, linkedUserId: null, snapshotFor: null, linkDenied: false,
     stats: {}, statAt: {}, achievements: {}, best: {}, queue: [], attempts: 0,
-    lastSyncAt: null, lastError: null, server: {},
+    lastSyncAt: null, lastError: null, server: {}, ops: {},
   };
 }
 
@@ -56,6 +61,11 @@ export function normalizeState(raw: unknown): LocalState {
   s.lastSyncAt = finite(raw.lastSyncAt) ? raw.lastSyncAt : null;
   s.lastError = typeof raw.lastError === "string" ? raw.lastError : null;
   if (isObj(raw.server)) for (const [k, v] of Object.entries(raw.server)) if (finite(v) || typeof v === "string") s.server[k] = v;
+  if (isObj(raw.ops)) {
+    for (const [k, v] of Object.entries(raw.ops)) if (isObj(v) && typeof v.h === "string" && finite(v.at)) s.ops[k] = { h: v.h, at: v.at };
+  } else if (Array.isArray(raw.ops)) {
+    for (const k of raw.ops) if (typeof k === "string") s.ops[k] = { h: "", at: 0 }; // unpublished draft format
+  }
   return s;
 }
 

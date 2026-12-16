@@ -9,8 +9,46 @@ await s.endRun({ durationMs, stats: { runs: 1, kills }, scores: { score }, achie
 addConnectSetting(containerEl, s, Setting, { lang: "en" });
 ```
 
+## Reliable operations (0.2.1)
+
+A game that may repeat a result later (after a crash or restart) passes a stable operation id:
+
+```ts
+const acct = s.accountForNewEvents();             // store with the result in your own journal
+const r = await s.endRun({ opId: `hv:${runId}:final`, at, acct, durationMs, stats, scores });
+if (r.saved) markFinal(runId);                    // confirmed on disk
+else if (r.conflict) reportBug(runId);            // same id, other result: nothing was changed
+else retryLater(runId);                           // same call again later; never counted twice
+```
+
+- `opId`: 1–48 characters `[A-Za-z0-9:_.-]`, unique for the player across games (prefix + run id). Event keys are
+  `<opId>#0`, `<opId>#1`, … (session, then stats, scores, achievements, each sorted), so with the split suffix of old
+  servers (`.<n>`) a key stays within the server's 64 characters.
+- The id and a fingerprint of the result are written **in the same write** as the events. `saved: true` only after the
+  disk confirmed that write. A repeat returns `duplicate: true`; if the first write failed, the repeat writes again and
+  reports the real result. Concurrent calls with the same id share one set of events. Another result under a known id
+  is a `conflict` and changes nothing.
+- Nothing is sent to the hub unless the state that marks it as sent is on disk.
+- `getOp(opId)`: `prepared` → `save-failed` (in memory, write failed) → `queued` (on disk, waits for the server) →
+  `acknowledged` (server answered for all its events); `null` if unknown on this device.
+- Retention: an id is kept while any of its events is queued or its write is unconfirmed, and otherwise at least
+  30 days and as one of the newest 1,000. Only completed ids older than both are removed.
+- `at` / `acct`: pass the original time and owner when repeating, so a recovered result keeps its day and its account.
+- Limits: the server dedups keys through `ingest_log`. Schema v7 deletes nothing from it, but marks the keys as "safe to
+  prune after 30 days" and a retention job (e.g. 180 days) is planned, so the guarantee only covers repeats within the
+  retention that will be chosen. A repeat after that, or after restoring a state file older than the operation once its
+  events had been merged in a roll-up, can count twice.
+
 ## Changelog
 
+- **0.2.1** — reliable operations (Stage IV-A.4). Additive; games that do not pass `opId` behave as with 0.2.0.
+  - `RunResult.opId` (deterministic keys, stable event order, operation stored in the same write as its events),
+    `RunResult.at`, `RunResult.acct`; `accountForNewEvents()`, `getOp()`, `hasOp()`.
+  - `endRun()` returns `{ status, saved, queued, duplicate, conflict }` (0.2.0 returned nothing). Write errors of the
+    state file are reported (`saved: false`) instead of being swallowed.
+  - A batch is not sent if the state file could not be written first (`lastError: "local save failed"`, retried later).
+  - State file: new `ops` field, events may carry a local `ops` list (never sent). 0.2.0 files load as is; 0.2.0 ignores
+    the new field if a game is rolled back (it then forgets the ids, the keys of queued events stay the same).
 - **0.2.0** — sync reliability (ObsiGama 1.2.0 / Stage I). Drop-in replacement for 0.1.x: same API, same state file
   (older files load as is), works with ObsiGama 1.0–1.1 and 1.2.
   - Fix: a snapshot no longer drops queued runs (`session` events). Runs and playtime played offline are never lost.

@@ -2,6 +2,24 @@
 
 Updated after every stage. Newest first.
 
+## SDK 0.2.1 — reliable operations (Stage IV-A.4, on `stage-1-reliability-security`, merged into #2–#4)
+
+Draft, **not published, no tag, no release**; production stays on migration 7, no server change.
+
+- `endRun({ opId, at, acct })`: deterministic keys `<opId>#n` in a fixed order, operation + events in one state write,
+  explicit result (`saved` = confirmed on disk, `duplicate`, `conflict`), `getOp()` states
+  prepared / save-failed / queued / acknowledged, nothing sent before the state is on disk, retention (kept while
+  queued or unconfirmed, else ≥ 30 days and newest 1,000).
+- Tests: `packages/sdk/test/ops.test.ts` (21: write errors and retries, crash before/after the write, torn write with
+  `.bak`, concurrent calls, conflicts, lost ack, restart during a batch, hand-restored old file, account switch,
+  > 1,000 ops with roll-ups, split keys ≤ 64 with 48-char ids, 0.2.0 state files).
+- Games: copied byte-for-byte into HELLVAULT PR #1 / Mini Old Games PR #3 (`src/obsigama/sdk/`), HELLVAULT PR #2 uses it
+  for crash recovery of run finalization.
+- Known limits: server dedup window = future `ingest_log` retention (v7 deletes nothing; the schema allows pruning
+  after 30 days, a 180-day job is proposed); a state file restored by hand to a point
+  before an operation can double count once its events had been rolled up; irreversible loss of both state files loses
+  queued results.
+
 ## Stage II: Global Redesign (branch `stage-2-global-redesign`)
 
 Target 2.0.0 (version bumped in this branch only; no tag, no release). Built on the Stage I branch: Draft PR to
