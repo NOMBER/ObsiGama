@@ -188,6 +188,18 @@ SDK 0.2.0 work with hub 1.1.0.
   In plain Node tests (no `window`) the SDK saves right away and skips retry timers instead of failing; inject
   `setTimer`/`clearTimer` to test retries.
 
+## SDK 0.2.1: reliable operations (draft, Stage IV-A.4)
+
+Additive on top of 0.2.0; protocol 1, hubs and servers (v7) are unchanged. A game that ends a run and may have to
+repeat that call after a crash passes `opId` (plus the original `at` and `acct`) to `endRun()`: the events get keys
+derived from the id, the id is stored in the same write as the events, the call reports whether the write was
+confirmed (`saved`), and a repeat never adds a second set of events (details: `packages/sdk/README.md`).
+Games must store the full result in their own journal before calling `endRun()` and repeat exactly that result;
+they must not recompute it from the current game state or the current account. HELLVAULT does this (`obsigama-runs.json`).
+Server-side dedup stays `ingest_log` (v7 deletes no keys, but the schema allows pruning after 30 days and a retention
+job is planned); a long-term design is in
+HELLVAULT `docs/OBSIGAMA_RUN_ACCOUNTING_PROPOSAL.md`.
+
 ## The two existing games
 
 - `examples/mini-old-games/` — [Mini Old Games](https://github.com/NOMBER/Mini-Old-Games) (plugin id `good-old-games`,

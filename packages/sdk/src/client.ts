@@ -56,22 +56,74 @@ export interface RunResult {
   /** claim-type achievements the game unlocked during this run */
   achievements?: string[];
   /**
-   * Optional id of this logical operation (for example `<game>:<runId>:final`, 1-48 characters).
-   * With it, endRun() is idempotent: the events get keys derived from the id (the server deduplicates resends by key),
-   * and a second endRun() with the same id is ignored locally. The id is stored in the same file write as the events.
+   * SDK 0.2.1: optional id of this logical operation, 1-48 characters `[A-Za-z0-9:_.-]`, unique for the player across
+   * games, e.g. `hv:<runId>:final`. With it endRun() is idempotent on this device and on the server:
+   * - the events get keys derived from the id (`<opId>#0`, `<opId>#1`, … in a fixed order), so a resend of the same
+   *   operation carries the same keys and the server answers "duplicate";
+   * - the id and a fingerprint of the result are stored in the same file write as the events (both or neither);
+   * - a repeated call with the same id adds nothing; with a different result it is refused (`conflict`).
+   * Pass `at` and `acct` too when the game may repeat the call later (after a restart), so the repeat is identical.
    */
   opId?: string;
+  /** SDK 0.2.1: client time of the result (ms). Default: now. Pass the original time when repeating an operation. */
+  at?: number;
+  /**
+   * SDK 0.2.1: the account the result belongs to, as returned by accountForNewEvents() when the game prepared it
+   * (`null` = unassigned). Default: decided now. Lets a repeated operation keep its owner after an account switch.
+   */
+  acct?: string | null;
 }
 
-/** What endRun() did. `saved: false` means the local file could not be written (the events are only in memory). */
+/**
+ * What endRun() did (SDK 0.2.1; 0.2.0 returned nothing).
+ * - `saved`: the operation is confirmed written to the local state file. `false` = only in memory so far (the write
+ *   failed or is still running); call endRun() again with the same `opId` to retry the write.
+ * - `duplicate`: this `opId` was already known; nothing new was added.
+ * - `conflict`: this `opId` is known with a different result; nothing was changed.
+ */
 export interface EndRunResult {
+  status: "saved" | "save-failed" | "conflict" | "error";
   queued: boolean;
   duplicate: boolean;
   saved: boolean;
+  conflict: boolean;
 }
-/** Completed operation ids kept for local deduplication. */
-export const MAX_DONE_OPS = 500;
-const OP_ID = /^[A-Za-z0-9:_.\-]{1,48}$/;
+
+/**
+ * Where an operation stands (SDK 0.2.1), see getOp():
+ * - `prepared`: applied in memory, the first write is still running;
+ * - `save-failed`: applied in memory, the last write failed (waits for the next successful write or a retry);
+ * - `queued`: confirmed on disk, some of its events still wait for the server;
+ * - `acknowledged`: confirmed on disk and the server answered for all its events (or it had none left to send).
+ */
+export interface OpInfo {
+  state: "prepared" | "save-failed" | "queued" | "acknowledged";
+  /** confirmed written to the local state file */
+  durable: boolean;
+  /** client time the operation was recorded */
+  at: number;
+}
+
+/** Completed operations are kept at least this many (newest)… */
+export const MAX_DONE_OPS = 1000;
+/** …and at least this long (the shortest retention the server schema allows for its idempotency keys: 30 days). */
+export const DONE_OP_KEEP_MS = 30 * 24 * 3600_000;
+const OP_ID = /^[A-Za-z0-9:_.-]{1,48}$/;
+
+/** Small stable string hash (cyrb53) for the result fingerprint. */
+function fingerprint(v: unknown): string {
+  const str = JSON.stringify(v);
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+const byKey = <T>(o: Record<string, T> | undefined): [string, T][] => Object.entries(o ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 export interface SClientOptions {
   plugin: PluginLike;
@@ -109,6 +161,12 @@ export class SClient {
   private retryTimer: unknown = null;
   private saveTimer: unknown = null;
   private saving: Promise<void> = Promise.resolve();
+  /** operations applied in memory whose write is not confirmed yet */
+  private unsaved = new Set<string>();
+  /** …of those, the ones whose last write failed */
+  private saveFailed = new Set<string>();
+  /** endRun() calls with an opId still running (concurrent calls with the same id wait for the first) */
+  private inflight = new Map<string, Promise<EndRunResult>>();
   private unsubPlatform: (() => void) | null = null;
   private boundApi: PlatformAPI | null = null;
   private destroyed = false;
@@ -180,47 +238,120 @@ export class SClient {
    * and go out with the next run or when OBSIGAMA comes back. Never throws.
    */
   async endRun(r: RunResult): Promise<EndRunResult> {
+    const res = (status: EndRunResult["status"], o: Partial<EndRunResult> = {}): EndRunResult =>
+      ({ status, queued: false, duplicate: false, saved: false, conflict: false, ...o });
     try {
-      const op = r.opId != null && OP_ID.test(r.opId) ? r.opId : null;
+      const op = r.opId != null && typeof r.opId === "string" && OP_ID.test(r.opId) ? r.opId : null;
       if (r.opId != null && !op) this.log(`[OBSIGAMA SDK] invalid opId "${String(r.opId).slice(0, 60)}" (ignored)`);
-      if (op && this.state.ops.includes(op)) return { queued: false, duplicate: true, saved: true };
-      const at = this.now();
-      const ev: SyncEvent[] = [];
-      // deterministic keys for an operation id: the same logical operation always carries the same keys
-      let n = 0;
-      const key = () => (op ? `${op}#${n++}` : newIdem(at));
+      const at = r.at != null && Number.isFinite(r.at) && r.at > 0 ? Math.round(r.at) : this.now();
+      const acct = r.acct === undefined ? undefined : typeof r.acct === "string" && r.acct.length <= 200 ? r.acct : null;
       const dur = r.durationMs != null && Number.isFinite(r.durationMs) ? Math.max(0, Math.round(r.durationMs)) : 0;
-      ev.push({ idem: key(), at, type: "session", payload: { durationMs: dur } });
-      for (const [id, v] of Object.entries(r.stats ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-        if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: key(), at, type: "stat", payload: { id, value: v } });
-        else this.log(`[OBSIGAMA SDK] unknown or invalid stat "${id}"`);
-      }
-      for (const [lb, v] of Object.entries(r.scores ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-        if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: key(), at, type: "score", payload: { lb, value: v } });
-        else this.log(`[OBSIGAMA SDK] invalid score for "${lb}"`);
-      }
-      for (const id of [...(r.achievements ?? [])].sort()) {
-        if (applyAchievement(this.state, this.manifest, id, at)) {
-          ev.push({ idem: key(), at, type: "achievement", payload: { id, unlockedAt: at } });
-          this.emit("achievement", { id, source: "local" });
+      // stable order: session, stats, scores, achievements (each sorted), so the same result always gets the same keys
+      const stats = byKey(r.stats), scores = byKey(r.scores);
+      const achs = [...new Set(r.achievements ?? [])].sort();
+      const h = op ? fingerprint({ d: dur, s: stats, c: scores, a: achs, t: r.at === undefined ? null : at, o: acct === undefined ? "~" : acct }) : "";
+      if (op) {
+        const known = this.state.ops[op];
+        if (known) {
+          if (known.h && known.h !== h) {
+            this.log(`[OBSIGAMA SDK] opId "${op}" was already used for a different result: refused, nothing changed`);
+            return res("conflict", { conflict: true });
+          }
+          const running = this.inflight.get(op);
+          if (running) { const first = await running; return { ...first, queued: false, duplicate: true }; }
+          if (!this.unsaved.has(op)) return res("saved", { duplicate: true, saved: true });
+          // applied in memory, but its write failed: write again; success only when the disk confirms it
+          const saved = await this.persist();
+          return res(saved ? "saved" : "save-failed", { duplicate: true, saved });
         }
       }
-      this.queue(ev);
-      // the operation id is written in the same file write as its events: both or neither reach the disk
-      if (op) this.state.ops = [...this.state.ops, op].slice(-MAX_DONE_OPS);
-      this.afterLocalChange(at, false);
-      const saved = await this.persist();
-      if (this.state.connect) await this.flush();
-      return { queued: true, duplicate: false, saved };
+      const run = (async (): Promise<EndRunResult> => {
+        const ev: SyncEvent[] = [];
+        let n = 0;
+        const key = () => (op ? `${op}#${n++}` : newIdem(at));
+        ev.push({ idem: key(), at, type: "session", payload: { durationMs: dur } });
+        for (const [id, v] of stats) {
+          if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: key(), at, type: "stat", payload: { id, value: v } });
+          else this.log(`[OBSIGAMA SDK] unknown or invalid stat "${id}"`);
+        }
+        for (const [lb, v] of scores) {
+          if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: key(), at, type: "score", payload: { lb, value: v } });
+          else this.log(`[OBSIGAMA SDK] invalid score for "${lb}"`);
+        }
+        for (const id of achs) {
+          if (applyAchievement(this.state, this.manifest, id, at)) {
+            ev.push({ idem: key(), at, type: "achievement", payload: { id, unlockedAt: at } });
+            this.emit("achievement", { id, source: "local" });
+          }
+        }
+        if (op) for (const e of ev) e.ops = [op];
+        this.queue(ev, acct);
+        // the operation is recorded in the same state (and so the same file write) as its events
+        if (op) {
+          this.state.ops[op] = { h, at: this.now() };
+          this.unsaved.add(op);
+          this.pruneOps();
+        }
+        this.afterLocalChange(at, false);
+        const saved = await this.persist();
+        if (this.state.connect) await this.flush();
+        return res(saved ? "saved" : "save-failed", { queued: true, saved });
+      })();
+      if (!op) return await run;
+      this.inflight.set(op, run);
+      try { return await run; } finally { this.inflight.delete(op); }
     } catch (e) {
       this.log("[OBSIGAMA SDK] endRun failed", e);
-      return { queued: false, duplicate: false, saved: false };
+      return res("error");
     }
   }
 
-  /** True if endRun() with this operation id was already applied on this device (see RunResult.opId). */
+  /**
+   * The account a result made now would belong to (SDK 0.2.1): the linked account while it is (or may be) the one
+   * signed in, otherwise null (unassigned). Store it with an operation you may repeat and pass it as RunResult.acct.
+   */
+  accountForNewEvents(): string | null {
+    const api = this.platform();
+    return accountForNewEvents(this.state.connect, this.state.linkedUserId, api ? safe(() => api.getStatus()) ?? null : null);
+  }
+
+  /** Where the operation `opId` stands on this device (SDK 0.2.1); null = unknown here (never applied, or pruned). */
+  getOp(opId: string): OpInfo | null {
+    const rec = this.state.ops[opId];
+    if (!rec) return null;
+    if (this.unsaved.has(opId)) return { state: this.saveFailed.has(opId) ? "save-failed" : "prepared", durable: false, at: rec.at };
+    return { state: this.queuedOps().has(opId) ? "queued" : "acknowledged", durable: true, at: rec.at };
+  }
+
+  /** True if endRun() with this operation id was applied on this device (in memory; see getOp() for durability). */
   hasOp(opId: string): boolean {
-    return this.state.ops.includes(opId);
+    return this.state.ops[opId] != null;
+  }
+
+  private queuedOps(): Set<string> {
+    const out = new Set<string>();
+    for (const e of this.state.queue) for (const o of e.ops ?? []) out.add(o);
+    return out;
+  }
+
+  /**
+   * Retention: an operation id is kept while any of its events is queued, while its write is unconfirmed or running,
+   * and otherwise for at least DONE_OP_KEEP_MS and as one of the newest MAX_DONE_OPS. Only completed operations older
+   * than both limits are removed (oldest first).
+   */
+  private pruneOps(): void {
+    const ids = Object.keys(this.state.ops);
+    if (ids.length <= MAX_DONE_OPS) return;
+    const busy = this.queuedOps();
+    const old = this.now() - DONE_OP_KEEP_MS;
+    const removable = ids
+      .filter((id) => !busy.has(id) && !this.unsaved.has(id) && !this.inflight.has(id) && this.state.ops[id].at < old)
+      .sort((a, b) => this.state.ops[a].at - this.state.ops[b].at);
+    let extra = ids.length - MAX_DONE_OPS;
+    for (const id of removable) {
+      if (extra-- <= 0) break;
+      delete this.state.ops[id];
+    }
   }
 
   /**
@@ -413,7 +544,15 @@ export class SClient {
 
     this.busy = true;
     this.notifyStatus();
-    await this.persist(); // crash-safe: the batch is marked "sent" on disk before it leaves
+    // crash-safe: the batch is marked "sent" on disk before it leaves. If that write fails nothing is sent: an event
+    // must never reach the server while this device could forget it (a later retry would use other keys).
+    if (!(await this.persist())) {
+      this.busy = false;
+      this.state.lastError = "local save failed";
+      this.state.attempts++;
+      this.scheduleRetry(backoffMs(this.state.attempts));
+      return;
+    }
     // The save above is async: the player may have switched account or server meanwhile. The batch belongs to `key`
     // only; if that is no longer the account signed in (and allowed), it waits (same idem keys) for that account.
     if (!this.stillSendable(api, key)) {
@@ -486,12 +625,12 @@ export class SClient {
     for (const e of this.state.queue) if (e.acct === ps.userId) e.acct = key;
   }
 
-  private queue(events: SyncEvent[]): void {
+  private queue(events: SyncEvent[], owner?: string | null): void {
     if (!events.length) return;
     // Always queued. Runs and deltas are never lost; long queues are rolled up, not truncated.
     // Bound to the linked account only while that account is (or may be) the one signed in; otherwise unassigned.
-    const api = this.platform();
-    const acct = accountForNewEvents(this.state.connect, this.state.linkedUserId, api ? safe(() => api.getStatus()) ?? null : null);
+    // A repeated operation (endRun with opId) passes the owner it was prepared for.
+    const acct = owner !== undefined ? owner : this.accountForNewEvents();
     for (const e of events) e.acct = acct;
     this.state.queue.push(...events);
     if (this.state.queue.length > ROLLUP_AT) {
@@ -570,7 +709,11 @@ export class SClient {
   /** Resolves true when written, false when the write failed (logged; never reported as saved). */
   private persist(): Promise<boolean> {
     const snapshot = JSON.parse(JSON.stringify(this.state)) as LocalState;
-    const write = this.saving.then(() => this.storage.save(snapshot)).then(() => true, (e) => { this.log("[OBSIGAMA SDK] save failed", e); return false; });
+    const ops = [...this.unsaved]; // operations this snapshot contains whose write is not confirmed yet
+    const write = this.saving.then(() => this.storage.save(snapshot)).then(
+      () => { for (const o of ops) { this.unsaved.delete(o); this.saveFailed.delete(o); } return true; },
+      (e) => { for (const o of ops) if (this.unsaved.has(o)) this.saveFailed.add(o); this.log("[OBSIGAMA SDK] save failed", e); return false; },
+    );
     this.saving = write.then(() => undefined);
     return write;
   }
