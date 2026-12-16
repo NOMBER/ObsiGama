@@ -2,6 +2,24 @@
 
 Updated after every stage. Newest first.
 
+## SDK 0.2.1 — reliable operations (Stage IV-A.4, on `stage-1-reliability-security`, merged into #2–#4)
+
+Draft, **not published, no tag, no release**; production stays on migration 7, no server change.
+
+- `endRun({ opId, at, acct })`: deterministic keys `<opId>#n` in a fixed order, operation + events in one state write,
+  explicit result (`saved` = confirmed on disk, `duplicate`, `conflict`), `getOp()` states
+  prepared / save-failed / queued / acknowledged, nothing sent before the state is on disk, retention (kept while
+  queued or unconfirmed, else ≥ 30 days and newest 1,000).
+- Tests: `packages/sdk/test/ops.test.ts` (21: write errors and retries, crash before/after the write, torn write with
+  `.bak`, concurrent calls, conflicts, lost ack, restart during a batch, hand-restored old file, account switch,
+  > 1,000 ops with roll-ups, split keys ≤ 64 with 48-char ids, 0.2.0 state files).
+- Games: copied byte-for-byte into HELLVAULT PR #1 / Mini Old Games PR #3 (`src/obsigama/sdk/`), HELLVAULT PR #2 uses it
+  for crash recovery of run finalization.
+- Known limits: server dedup window = future `ingest_log` retention (v7 deletes nothing; the schema allows pruning
+  after 30 days, a 180-day job is proposed); a state file restored by hand to a point
+  before an operation can double count once its events had been rolled up; irreversible loss of both state files loses
+  queued results.
+
 ## Stage IV-A.1: Reliability & release readiness (same branch, PR #4)
 
 Owner confirmed in real Obsidian: new Mini Old Games icon, earlier UI fixes, profile layout, Stage IV-A on schema v7.
@@ -19,7 +37,7 @@ Everything below was checked with automated tests, headless tools and local Post
 The chain is linear (each branch contains the previous one). A local simulation of merging #1 → #2 → #3 → #4 into
 `main` (scratch worktree, not pushed) had no conflicts and ended identical to the PR #4 head. Future merge order:
 #1, then #2, then #3, then #4 (or merge only #4 after review, since it contains all earlier work; the owner's call).
-Plugin versions: main 1.1.0, #1 1.2.0, #2–#4 2.0.0. SDK: main 0.1.1, #1–#4 0.2.0. `main` has no branch protection.
+Plugin versions: main 1.1.0, #1 1.2.0, #2–#4 2.0.0. SDK: main 0.1.1, #1–#4 0.2.1 (draft, not published). `main` has no branch protection.
 
 ### GitGuardian
 
