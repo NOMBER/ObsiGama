@@ -1,12 +1,18 @@
 // OBSIGAMA hub: catalog, library, friends, profiles. Plain DOM in one ItemView, no framework.
-import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import { fmtDate, fromNow } from "./time";
 import logoEmblem from "../assets/logo-emblem.webp";
 import iconMiniOldGames from "../assets/games/mini-old-games.webp";
 import iconHellvault from "../assets/games/hellvault.webp";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
-import type { CatalogGame, FriendRow, GameReviews, NoticeRow, Profile } from "../backend";
+import type { CatalogGame, FriendRow, GameReviews, NoticeRow, Profile, ReviewCursor } from "../backend";
 import { noticeText } from "../notice-text";
+import { AuthForm, confirmEmailText } from "../auth-form";
+import { accountMenu, SIGNED_OUT_NOTICE, tabAfterAccountChange } from "../account-menu";
+import { trustedImageUrl } from "../image-trust";
+import { RequestCache } from "../request-cache";
+import { isStale } from "../session-epoch";
+import { buildOfflineLibrary, offlineCatalog, updatedLabel, type LocalProgress } from "../offline";
 import {
   enablePlugin, executeCommand, installUrl, listPluginCommandIds, openUrl,
   pluginState, resolveLaunchCommand, type CommandDir,
@@ -16,7 +22,11 @@ import type SPlugin from "../main";
 type Tab = "catalog" | "library" | "friends" | "profile" | "auth" | "game";
 
 const CACHE_MS = 60_000;
+/** catalog changes rarely; one load per 10 minutes is plenty (Refresh forces a reload) */
+const CATALOG_MS = 10 * 60_000;
 const NOTICE_POLL_MS = 180_000;
+/** a render (tab switch) refreshes notifications at most this often */
+const NOTICE_MIN_GAP_MS = 60_000;
 const LOCAL_ICONS: Record<string, string> = {
   "mini-old-games": iconMiniOldGames,
   hellvault: iconHellvault,
@@ -27,19 +37,17 @@ export class HubView extends ItemView {
   private profileName: string | null = null; // null = me
   private gameId: string | null = null;
   private gameSub: "about" | "reviews" = "about";
-  private cache = new Map<string, { at: number; data: unknown }>();
+  private cache = new RequestCache({ ttlMs: CACHE_MS, max: 100 });
+  private noticesAt = 0;
+  private reviewPages: { gameId: string; pages: (GameReviews & { next: ReviewCursor | null })[] } | null = null;
   private renderSeq = 0;
   private unsub: (() => void) | null = null;
   private lastAuthKey = "";
   private notices: NoticeRow[] = [];
   private unread = 0;
   private bellOpen = false;
-  private authMode: "signin" | "signup" = "signin";
-  private authEmail = "";
-  private authPassword = "";
-  private authUsername = "";
-  private authMsg = "";
-  private authOk = false;
+  /** the sign-in / create-account form; wiped on every account change and when the hub closes */
+  private form = new AuthForm();
 
   constructor(leaf: WorkspaceLeaf, private plugin: SPlugin) {
     super(leaf);
@@ -52,10 +60,20 @@ export class HubView extends ItemView {
   async onOpen(): Promise<void> {
     this.unsub = this.plugin.backend.onChange(() => {
       const s = this.plugin.backend.status();
-      const key = `${s.online}|${s.configured}|${s.userId}|${s.username}`;
+      const key = `${s.online}|${s.configured}|${s.accountKey}|${s.username}|${s.serverProblem}|${s.syncPaused}`;
       if (key === this.lastAuthKey) return;
-      if (s.userId !== this.lastAuthKey.split("|")[2]) this.cache.clear();
       this.lastAuthKey = key;
+      this.scopeCache();
+      // nothing of the previous account stays on screen or in the form (a typed password included)
+      if (this.form.sync(s.accountKey)) {
+        this.tab = tabAfterAccountChange(this.tab, s.signedIn);
+        this.profileName = null;
+        if (this.tab !== "game") this.gameId = null;
+      }
+      this.noticesAt = 0;
+      this.notices = [];
+      this.unread = 0;
+      this.bellOpen = false;
       if (s.signedIn && this.tab === "auth") this.tab = "catalog";
       void this.render();
     });
@@ -67,15 +85,26 @@ export class HubView extends ItemView {
         this.drawBellMenu();
       }
     });
-    this.registerInterval(window.setInterval(() => void this.refreshNotifications(), NOTICE_POLL_MS));
+    // poll only while the hub is visible and Obsidian has focus; catch up when the window gets focus again
+    this.registerInterval(window.setInterval(() => {
+      if (this.isVisible()) void this.refreshNotifications();
+    }, NOTICE_POLL_MS));
+    this.registerDomEvent(window, "focus", () => {
+      if (this.isVisible() && Date.now() - this.noticesAt > NOTICE_MIN_GAP_MS) void this.refreshNotifications();
+    });
+    this.form.sync(this.plugin.backend.status().accountKey);
+    this.scopeCache();
+    await this.plugin.offline.load();
     await this.render();
   }
 
   async onClose(): Promise<void> {
     this.unsub?.();
+    this.form.reset();
   }
 
   show(tab: Tab, profileName: string | null = null, gameId: string | null = null): void {
+    if (this.tab === "auth" && tab !== "auth") this.form.clearSecret(); // leaving the form: the password does not wait there
     this.tab = tab;
     this.profileName = profileName;
     this.gameId = tab === "game" ? gameId : null;
@@ -83,17 +112,24 @@ export class HubView extends ItemView {
     void this.render();
   }
 
-  private invalidate(prefix?: string): void {
-    if (!prefix) return this.cache.clear();
-    for (const k of [...this.cache.keys()]) if (k.startsWith(prefix)) this.cache.delete(k);
+  private isVisible(): boolean {
+    return this.containerEl.isShown() && activeDocument.hasFocus();
   }
 
-  private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
-    const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.data as T;
-    const data = await load();
-    this.cache.set(key, { at: Date.now(), data });
-    return data;
+  /** Cached data belongs to one server + account; switching drops it. */
+  private scopeCache(): void {
+    const st = this.plugin.backend.status();
+    this.cache.scope(`${this.plugin.backend.serverInfo().url}|${st.accountKey ?? "-"}`);
+    this.reviewPages = null;
+  }
+
+  private invalidate(prefix?: string): void {
+    this.cache.invalidate(prefix);
+    if (!prefix) this.reviewPages = null;
+  }
+
+  private cached<T>(key: string, load: () => Promise<T>, ttlMs?: number): Promise<T> {
+    return this.cache.get(key, load, ttlMs);
   }
 
   async render(): Promise<void> {
@@ -106,10 +142,25 @@ export class HubView extends ItemView {
     const body = root.createDiv({ cls: "s-body" });
 
     if (!st.online) {
-      const box = body.createDiv({ cls: "s-empty" });
-      box.createEl("p", { text: `${PLATFORM_NAME} is offline. The "Online / sync" switch is off, so nothing is sent or loaded. Games keep working and their results wait.` });
+      const box = body.createDiv({ cls: "s-warn" });
+      box.createSpan({ text: `${PLATFORM_NAME} is offline: nothing is sent or loaded. Your games still work; their results wait until you go online. ` });
       box.createEl("button", { text: "Go online", cls: "mod-cta" }).onclick = () => void this.plugin.setOnline(true);
+      await this.renderOfflineLibrary(body, seq);
       return;
+    }
+    if (st.serverProblem) {
+      // invalid custom fields: the built-in server is used; say so instead of failing with "Server is not configured"
+      const warn = body.createDiv({ cls: "s-warn" });
+      if (st.syncPaused) {
+        // never silently send game progress to another project than the one the player configured
+        warn.createSpan({
+          text: `${st.serverProblem} Game sync is paused: results stay in your games until you fix the server or confirm the built-in ${PLATFORM_NAME} server for sync. `,
+        });
+        warn.createEl("button", { text: `Sync to the built-in server`, cls: "mod-warning" }).onclick = () => void this.plugin.confirmFallback();
+      } else {
+        warn.createSpan({ text: `${st.serverProblem} Game sync uses the built-in server (you confirmed this). ` });
+      }
+      warn.createEl("button", { text: "Open settings" }).onclick = () => this.plugin.openSettings();
     }
     if (!st.configured) {
       const box = body.createDiv({ cls: "s-empty" });
@@ -120,7 +171,7 @@ export class HubView extends ItemView {
     const needsAccount = this.tab === "library" || this.tab === "friends" || (this.tab === "profile" && !this.profileName);
     if (this.tab === "auth" || (needsAccount && !st.signedIn)) return this.renderAuth(body);
 
-    if (st.signedIn) void this.refreshNotifications();
+    if (st.signedIn && Date.now() - this.noticesAt > NOTICE_MIN_GAP_MS) void this.refreshNotifications();
 
     const loading = body.createDiv({ cls: "s-muted", text: "Loading…" });
     try {
@@ -130,9 +181,11 @@ export class HubView extends ItemView {
       else if (this.tab === "game") await this.renderGame(body, seq);
       else await this.renderProfile(body, seq);
     } catch (e) {
-      if (seq !== this.renderSeq) return;
+      if (seq !== this.renderSeq || isStale(e)) return; // a newer render for the new account is on its way
       body.createDiv({ cls: "s-error", text: `Could not load: ${(e as Error)?.message ?? e}` });
       body.createEl("button", { text: "Retry" }).onclick = () => { this.invalidate(); void this.render(); };
+      // no connection: still show the games that work on this device
+      if (this.tab === "catalog" || this.tab === "library") await this.renderOfflineLibrary(body, seq);
     } finally {
       loading.remove();
     }
@@ -159,11 +212,48 @@ export class HubView extends ItemView {
     };
     if (signedIn) {
       this.renderBell(actions);
-      const b = actions.createEl("button", { text: username ? "@" + username : "Profile", cls: this.tab === "profile" && !this.profileName ? "is-active" : "" });
-      b.onclick = () => this.show("profile");
+      const b = actions.createEl("button", {
+        cls: "s-account-btn" + (this.tab === "profile" && !this.profileName ? " is-active" : ""),
+        attr: { "aria-label": "Account menu", title: "Account: profile, switch account, sign out", "aria-haspopup": "menu" },
+      });
+      b.createSpan({ text: username ? "@" + username : "Account" });
+      setIcon(b.createSpan({ cls: "s-account-caret" }), "chevron-down");
+      b.onclick = (ev) => { ev.stopPropagation(); this.openAccountMenu(ev); };
     } else {
       actions.createEl("button", { text: "Sign in", cls: "mod-cta" }).onclick = () => this.show("auth");
     }
+  }
+
+  // ---------- account menu ----------
+  private openAccountMenu(ev: MouseEvent): void {
+    this.bellOpen = false;
+    this.drawBellMenu();
+    const menu = new Menu();
+    for (const it of accountMenu(this.plugin.backend.status().username)) {
+      if (it.separatorBefore) menu.addSeparator();
+      menu.addItem((mi) => {
+        mi.setTitle(it.title);
+        if (it.icon) mi.setIcon(it.icon);
+        if (it.disabled) mi.setDisabled(true);
+        if (it.warning) mi.setWarning(true);
+        if (it.id === "profile") mi.onClick(() => this.show("profile"));
+        if (it.id === "switch") mi.onClick(() => void this.signOutThen(true));
+        if (it.id === "sign-out") mi.onClick(() => void this.signOutThen(false));
+      });
+    }
+    menu.showAtMouseEvent(ev);
+  }
+
+  /** The one sign-out path of the hub: backend.signOut(); the status change it emits clears the screen and the form. */
+  private async signOutThen(openSignIn: boolean): Promise<void> {
+    try {
+      await this.plugin.backend.signOut();
+    } catch (e) {
+      new Notice(`Could not sign out: ${(e as Error)?.message ?? e}`);
+      return;
+    }
+    if (openSignIn) this.show("auth");
+    else new Notice(SIGNED_OUT_NOTICE, 8000);
   }
 
   // ---------- notifications ----------
@@ -227,13 +317,13 @@ export class HubView extends ItemView {
       this.redrawBell();
       return;
     }
+    this.noticesAt = Date.now();
+    const at = this.plugin.backend.epoch.current;
     try {
-      const [list, count] = await Promise.all([
-        this.plugin.backend.notifications(),
-        this.plugin.backend.unreadNotificationCount(),
-      ]);
-      this.notices = list;
-      this.unread = count;
+      const { items, unread } = await this.plugin.backend.notificationSummary(20);
+      if (at !== this.plugin.backend.epoch.current) return; // answer for the previous account
+      this.notices = items;
+      this.unread = unread;
       this.redrawBell();
     } catch {
       /* keep the last list; polling should stay quiet */
@@ -262,62 +352,70 @@ export class HubView extends ItemView {
 
   // ---------- auth ----------
   private renderAuth(body: HTMLElement): void {
+    const f = this.form;
     const box = body.createDiv({ cls: "s-card s-auth" });
     box.createEl("h3", { text: `Your ${PLATFORM_NAME} account` });
+    if (f.pendingConfirm) {
+      // a sign-up that needs email confirmation: say plainly that nobody is signed in yet
+      const note = box.createDiv({ cls: "s-warn" });
+      note.createSpan({ text: confirmEmailText(f.pendingConfirm) });
+    }
     const modes = box.createDiv({ cls: "s-nav" });
     const form = box.createDiv();
     const draw = () => {
       modes.empty();
       for (const [m, label] of [["signin", "Sign in"], ["signup", "Create account"]] as const) {
-        const b = modes.createEl("button", { text: label, cls: this.authMode === m ? "is-active" : "" });
-        b.onclick = () => { this.authMode = m; this.authMsg = ""; this.authOk = false; draw(); };
+        const b = modes.createEl("button", { text: label, cls: f.mode === m ? "is-active" : "" });
+        b.onclick = () => { f.setMode(m); draw(); };
       }
       form.empty();
-      const email = form.createEl("input", { type: "email", placeholder: "Email", cls: "s-input" });
-      email.value = this.authEmail;
-      email.oninput = () => { this.authEmail = email.value; };
-      const user = this.authMode === "signup"
-        ? form.createEl("input", { type: "text", placeholder: "Nickname (3–20: letters, digits, _)", cls: "s-input" })
+      const email = form.createEl("input", { type: "email", placeholder: "Email", cls: "s-input", attr: { autocomplete: "username" } });
+      email.value = f.email;
+      email.oninput = () => { f.email = email.value; };
+      const user = f.mode === "signup"
+        ? form.createEl("input", { type: "text", placeholder: "Nickname (3–20: letters, digits, _)", cls: "s-input", attr: { autocomplete: "off" } })
         : null;
       if (user) {
-        user.value = this.authUsername;
-        user.oninput = () => { this.authUsername = user.value; };
+        user.value = f.username;
+        user.oninput = () => { f.username = user.value; };
       }
-      const pass = form.createEl("input", { type: "password", placeholder: "Password (min 6)", cls: "s-input" });
-      pass.value = this.authPassword;
-      pass.oninput = () => { this.authPassword = pass.value; };
-      const msg = form.createDiv({ cls: this.authOk ? "s-saved" : "s-muted" });
-      if (this.authMsg) msg.setText(this.authMsg);
+      const pass = form.createEl("input", {
+        type: "password", placeholder: "Password (min 6)", cls: "s-input",
+        attr: { autocomplete: f.mode === "signup" ? "new-password" : "current-password" },
+      });
+      pass.value = f.password;
+      pass.oninput = () => { f.password = pass.value; };
+      const msg = form.createDiv({ cls: f.ok ? "s-saved" : "s-muted" });
+      if (f.msg) msg.setText(f.msg);
       const row = form.createDiv({ cls: "s-row" });
-      const run = async (fn: () => Promise<unknown>) => {
-        this.authOk = false;
+      const run = async (fn: () => Promise<void>) => {
+        f.ok = false;
         msg.removeClass("s-saved");
         msg.addClass("s-muted");
         msg.setText("…");
         try {
           await fn();
         } catch (e) {
-          this.authMsg = (e as Error)?.message ?? String(e);
-          this.authOk = false;
-          msg.setText(this.authMsg);
+          f.failed((e as Error)?.message ?? String(e));
+          msg.setText(f.msg);
         }
       };
-      if (this.authMode === "signin") {
+      if (f.mode === "signin") {
         row.createEl("button", { text: "Sign in", cls: "mod-cta" }).onclick = () =>
-          run(() => this.plugin.backend.signIn(email.value.trim(), pass.value));
+          run(async () => {
+            await this.plugin.backend.signIn(email.value.trim(), pass.value);
+            f.clearSecret(); // the status change that follows resets the whole form; this covers a slow one
+            pass.value = "";
+          });
       } else {
         row.createEl("button", { text: "Create account", cls: "mod-cta" }).onclick = () => run(async () => {
           const u = user!.value.trim();
           if (!/^[A-Za-z0-9_]{3,20}$/.test(u)) throw new Error("Nickname: 3–20 letters, digits or _.");
           const addr = email.value.trim();
           const r = await this.plugin.backend.signUp(addr, pass.value, u);
-          if (r === "confirm-email") {
-            this.authMsg = `Thanks! A confirmation email has been sent to ${addr}. Open it to activate your account.`;
-            this.authOk = true;
-            msg.removeClass("s-muted");
-            msg.addClass("s-saved");
-            msg.setText(this.authMsg);
-          }
+          f.signedUp(r, addr);
+          // "confirm-email": nobody is signed in; draw the form again with the notice and without the password
+          if (r === "confirm-email") void this.render();
         });
       }
     };
@@ -326,7 +424,24 @@ export class HubView extends ItemView {
 
   // ---------- catalog ----------
   private async catalogList(): Promise<CatalogGame[]> {
-    return this.cached("catalog", () => this.plugin.backend.catalog());
+    return this.cached("catalog", async () => {
+      const games = await this.plugin.backend.catalog();
+      this.plugin.offline.setCatalog(this.plugin.backend.serverInfo().url, games);
+      return games;
+    }, CATALOG_MS);
+  }
+
+  /** Ids of my library games (a small select; before 1.2.0 the whole profile was loaded for this). */
+  private async ownedIds(): Promise<Set<string>> {
+    const st = this.plugin.backend.status();
+    if (!st.signedIn || !st.accountKey) return new Set();
+    const key = st.accountKey;
+    const ids = await this.cached("library-ids", async () => {
+      const list = await this.plugin.backend.libraryIds();
+      this.plugin.offline.setLibrary(key, list);
+      return list;
+    });
+    return new Set(ids);
   }
 
   private async catalogMap(): Promise<Map<string, CatalogGame>> {
@@ -336,7 +451,7 @@ export class HubView extends ItemView {
   private async renderCatalog(body: HTMLElement, seq: number): Promise<void> {
     const games = await this.catalogList();
     const signedIn = this.plugin.backend.status().signedIn;
-    const owned = signedIn ? new Set((await this.myProfile())?.games?.map((g) => g.game_id) ?? []) : new Set<string>();
+    const owned = await this.ownedIds();
     if (seq !== this.renderSeq) return;
     if (!games.length) { body.createDiv({ cls: "s-empty", text: "No games in the catalog yet." }); return; }
     const grid = body.createDiv({ cls: "s-grid" });
@@ -365,7 +480,7 @@ export class HubView extends ItemView {
     if (signedIn) {
       if (owned) row.createSpan({ cls: "s-tag", text: "In library" });
       else row.createEl("button", { text: "Add to library" }).onclick = async () => {
-        try { await this.plugin.backend.addToLibrary(g.id); this.invalidate("profile:"); void this.render(); }
+        try { await this.plugin.backend.addToLibrary(g.id); this.invalidate("profile:"); this.invalidate("library-ids"); void this.render(); }
         catch (e) { new Notice((e as Error).message); }
       };
     }
@@ -413,7 +528,7 @@ export class HubView extends ItemView {
     back.onclick = () => this.show("catalog");
 
     const signedIn = this.plugin.backend.status().signedIn;
-    const owned = signedIn ? new Set((await this.myProfile())?.games?.map((x) => x.game_id) ?? []) : new Set<string>();
+    const owned = await this.ownedIds();
     if (seq !== this.renderSeq) return;
 
     const head = body.createDiv({ cls: "s-card s-row s-profile-head" });
@@ -431,7 +546,7 @@ export class HubView extends ItemView {
     if (signedIn) {
       if (owned.has(g.id)) row.createSpan({ cls: "s-tag", text: "In library" });
       else row.createEl("button", { text: "Add to library" }).onclick = async () => {
-        try { await this.plugin.backend.addToLibrary(g.id); this.invalidate("profile:"); void this.render(); }
+        try { await this.plugin.backend.addToLibrary(g.id); this.invalidate("profile:"); this.invalidate("library-ids"); void this.render(); }
         catch (e) { new Notice((e as Error).message); }
       };
     }
@@ -448,9 +563,26 @@ export class HubView extends ItemView {
       return;
     }
 
-    const reviews = await this.plugin.backend.gameReviews(g.id);
-    if (seq !== this.renderSeq) return;
-    this.renderReviews(body, g, reviews, owned.has(g.id), signedIn);
+    if (this.reviewPages?.gameId !== g.id) {
+      const first = await this.plugin.backend.gameReviewsPage(g.id);
+      if (seq !== this.renderSeq) return;
+      this.reviewPages = { gameId: g.id, pages: [first] };
+    }
+    const pages = this.reviewPages.pages;
+    const merged: GameReviews = { ...pages[0], reviews: pages.flatMap((pg) => pg.reviews) };
+    this.renderReviews(body, g, merged, owned.has(g.id), signedIn);
+    const next = pages[pages.length - 1].next;
+    if (next) {
+      const more = body.createEl("button", { text: "Show more reviews" });
+      more.onclick = async () => {
+        more.disabled = true;
+        try {
+          const pg = await this.plugin.backend.gameReviewsPage(g.id, next);
+          if (this.reviewPages?.gameId === g.id) this.reviewPages.pages.push(pg);
+          void this.render();
+        } catch (e) { more.disabled = false; if (!isStale(e)) new Notice((e as Error).message); }
+      };
+    }
   }
 
   private renderReviews(body: HTMLElement, g: CatalogGame, data: GameReviews, inLibrary: boolean, signedIn: boolean): void {
@@ -482,6 +614,7 @@ export class HubView extends ItemView {
         msg.setText("…");
         try {
           await this.plugin.backend.upsertReview(g.id, recommend, text.value);
+          this.reviewPages = null;
           void this.render();
         } catch (e) { msg.setText((e as Error).message); }
       };
@@ -489,6 +622,7 @@ export class HubView extends ItemView {
         actions.createEl("button", { text: "Delete" }).onclick = async () => {
           try {
             await this.plugin.backend.deleteReview(g.id);
+            this.reviewPages = null;
             void this.render();
           } catch (e) { msg.setText((e as Error).message); }
         };
@@ -531,7 +665,7 @@ export class HubView extends ItemView {
   private playGame(g: CatalogGame): void {
     const commands = (this.app as unknown as { commands?: CommandDir }).commands;
     const id = resolveLaunchCommand(g.plugin_id, g.launch_command, listPluginCommandIds(commands));
-    if (id && executeCommand(commands, id)) return;
+    if (id && executeCommand(commands, id)) { this.plugin.offline.touchRecent(g.id); return; }
     const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting;
     if (setting?.open && setting.openTabById) {
       setting.open();
@@ -644,7 +778,8 @@ export class HubView extends ItemView {
       const row = body.createDiv({ cls: "s-badges" });
       for (const b of p.badges) {
         const el = row.createDiv({ cls: "s-badge", attr: { title: `${b.description ?? ""}\n${fmtDate(b.awarded_at)}` } });
-        if (b.icon_url) el.createEl("img", { attr: { src: b.icon_url, alt: "", loading: "lazy", width: "20", height: "20" } });
+        const icon = this.safeImage(b.icon_url);
+        if (icon) el.createEl("img", { attr: { src: icon, alt: "", loading: "lazy", width: "20", height: "20" } });
         else setIcon(el.createSpan(), "award");
         el.createSpan({ text: b.name });
       }
@@ -732,11 +867,13 @@ export class HubView extends ItemView {
         avatarMsg.setText("");
         const ok = avatarRow.createSpan({ cls: "s-saved", text: "Avatar updated" });
         window.setTimeout(() => ok.remove(), 2500);
+        const safe = this.safeImage(url);
         const img = head.querySelector("img.s-avatar");
-        if (img) (img as HTMLImageElement).src = url;
+        if (!safe) { /* keep the old picture */ }
+        else if (img) (img as HTMLImageElement).src = safe;
         else {
           head.querySelector(".s-avatar")?.remove();
-          const pic = head.createEl("img", { cls: "s-avatar", attr: { src: url, alt: "" } });
+          const pic = head.createEl("img", { cls: "s-avatar", attr: { src: safe, alt: "" } });
           head.insertBefore(pic, head.firstChild);
         }
       } catch (e) {
@@ -757,6 +894,21 @@ export class HubView extends ItemView {
     const privacy = box.createEl("select", { cls: "dropdown" });
     for (const [v, t] of [["public", "Everyone"], ["friends", "Friends only"]]) privacy.createEl("option", { value: v, text: t });
     privacy.value = p.privacy;
+    // Reviews of a "friends only" profile are hidden from everyone else unless this is turned on (enforced by the server).
+    const revRow = box.createEl("label", { cls: "s-row s-muted" });
+    const revPublic = revRow.createEl("input", { type: "checkbox" });
+    revRow.createSpan({ text: " Show my game reviews to everyone (otherwise only friends see them)" });
+    let revKnown: boolean | null = null;
+    const showRev = () => revRow.toggle(revKnown !== null && privacy.value === "friends");
+    showRev();
+    privacy.onchange = showRev;
+    const seqAtOpen = this.renderSeq;
+    void this.plugin.backend.reviewsPublic().then((v) => {
+      if (seqAtOpen !== this.renderSeq) return;
+      revKnown = v;
+      revPublic.checked = v === true;
+      showRev();
+    }).catch(() => undefined);
     const msg = box.createDiv({ cls: "s-muted" });
     const saveRow = box.createDiv({ cls: "s-row" });
     const saveBtn = saveRow.createEl("button", { text: "Save", cls: "mod-cta" });
@@ -769,7 +921,10 @@ export class HubView extends ItemView {
           display_name: dn.value.trim() || null,
           bio: bio.value.trim().slice(0, 300) || null,
           privacy: privacy.value === "friends" ? "friends" : "public",
+          ...(revKnown === null ? {} : { reviews_public: revPublic.checked }),
         });
+        if (revKnown !== null) revKnown = revPublic.checked;
+        this.reviewPages = null; // the review lists may change for other viewers; reload ours too
         this.invalidate("profile:");
         saveRow.querySelector(".s-saved")?.remove();
         const saved = saveRow.createSpan({ cls: "s-saved", text: "Saved" });
@@ -779,18 +934,66 @@ export class HubView extends ItemView {
     };
   }
 
-  private gamePic(parent: HTMLElement, g: { id?: string; game_id?: string; name: string; icon_url: string | null }, cls: string): void {
-    const id = g.id ?? g.game_id ?? "";
-    const local = LOCAL_ICONS[id];
-    this.pic(parent, g.icon_url || local || null, g.name, cls, local && g.icon_url ? local : undefined);
+  // ---------- offline library ----------
+  /** Games that work on this device without a server: cached or bundled catalog + local progress from each game. */
+  private async renderOfflineLibrary(body: HTMLElement, seq: number): Promise<void> {
+    const store = this.plugin.offline;
+    await store.load();
+    const cat = offlineCatalog(store.data, this.plugin.backend.serverInfo().url);
+    const progress: Record<string, LocalProgress | null> = {};
+    for (const g of cat.games) {
+      if (pluginState(this.app, g.plugin_id).installed) progress[g.id] = await store.readProgress(g.plugin_id);
+    }
+    if (seq !== this.renderSeq) return;
+    const rows = buildOfflineLibrary({
+      catalog: cat.games, state: (id) => pluginState(this.app, id), progress, recent: store.data.recent, favourites: store.data.favourites,
+    });
+    body.createEl("h4", { text: "On this device" });
+    body.createDiv({ cls: "s-muted", text: cat.bundled ? "Built-in game list (the catalog has not been loaded on this device yet)." : `Catalog: ${updatedLabel(cat.at, Date.now())}` });
+    for (const r of rows) {
+      const row = body.createDiv({ cls: "s-card s-row s-lib" });
+      this.gamePic(row, r.game, "s-game-icon");
+      const info = row.createDiv({ cls: "s-grow" });
+      info.createDiv({ cls: "s-title", text: (r.favourite ? "★ " : "") + r.game.name });
+      const bits: string[] = [r.installed ? (r.enabled ? "Installed" : "Installed, disabled") : "Not installed in this vault"];
+      if (r.lastPlayedAt) bits.push(`opened ${fromNow(new Date(r.lastPlayedAt).toISOString())}`);
+      info.createDiv({ cls: "s-muted", text: bits.join(" · ") });
+      if (r.progress) {
+        const p = r.progress;
+        const stats = Object.entries(p.stats).slice(0, 4).map(([k, v]) => `${k}: ${fmtValue(v)}`).join(" · ");
+        info.createDiv({ cls: "s-muted", text: `Local progress${stats ? `: ${stats}` : ""}${p.achievements ? ` · ${p.achievements} achievements` : ""}` });
+        if (p.pending) info.createDiv({ cls: "s-muted", text: `${p.pending} result${p.pending === 1 ? "" : "s"} waiting to sync${p.lastSyncAt ? ` · last sync ${fromNow(new Date(p.lastSyncAt).toISOString())}` : ""}` });
+      }
+      const actions = row.createDiv({ cls: "s-row" });
+      if (r.enabled) actions.createEl("button", { text: "Play", cls: "mod-cta" }).onclick = () => this.playGame(r.game);
+      const fav = actions.createEl("button", { cls: "s-icon-btn", attr: { "aria-label": r.favourite ? "Remove from favourites" : "Add to favourites" } });
+      setIcon(fav, "star");
+      fav.toggleClass("is-active", r.favourite);
+      fav.onclick = () => { store.toggleFavourite(r.game.id); void this.render(); };
+    }
   }
 
-  private pic(parent: HTMLElement, url: string | null, name: string, cls: string, fallback?: string): void {
-    if (url) {
-      const img = parent.createEl("img", { cls, attr: { src: url, alt: "", loading: "lazy" } });
-      if (fallback && fallback !== url) {
-        img.addEventListener("error", () => { img.src = fallback; }, { once: true });
-      }
+  /** Bundled icon first (no request at all), otherwise the server's stored WebP. */
+  private gamePic(parent: HTMLElement, g: { id?: string; game_id?: string; name: string; icon_url: string | null }, cls: string): void {
+    const id = g.id ?? g.game_id ?? "";
+    this.pic(parent, LOCAL_ICONS[id] ?? g.icon_url, g.name, cls);
+  }
+
+  /** Only the server's own public storage or bundled images; nothing from the network while offline. */
+  private safeImage(url: string | null | undefined): string | null {
+    const st = this.plugin.backend.status();
+    const safe = trustedImageUrl(url, this.plugin.backend.serverInfo().url);
+    if (!safe) return null;
+    return safe.startsWith("data:") || st.online ? safe : null;
+  }
+
+  private pic(parent: HTMLElement, url: string | null, name: string, cls: string): void {
+    const safe = this.safeImage(url);
+    if (safe) {
+      const img = parent.createEl("img", { cls, attr: { src: safe, alt: "", loading: "lazy" } });
+      img.addEventListener("error", () => {
+        img.replaceWith(createDiv({ cls: cls + " s-placeholder", text: (name || "?").slice(0, 1).toUpperCase() }));
+      }, { once: true });
     } else {
       parent.createDiv({ cls: cls + " s-placeholder", text: (name || "?").slice(0, 1).toUpperCase() });
     }
