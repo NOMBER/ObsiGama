@@ -40,24 +40,33 @@ export function installUrl(pluginId: string, inStore: boolean, repoUrl: string |
   return storePluginUri(pluginId);
 }
 
+/** Command names (after `pluginId:`) that are safe to run when the catalog names none, in order of preference. */
+export const SAFE_LAUNCH_SUFFIXES = ["open", "play", "launch", "open-hub", "open-game", "start"] as const;
+
 /**
- * Pick a command that starts the game.
- * 1. `launchCommand` from the catalog (with or without the `pluginId:` prefix), if it exists
- * 2. a command of this plugin whose id looks like open/play/launch
- * 3. the first command of this plugin
+ * Pick a command that starts the game. Only commands of this very plugin are ever run:
+ * 1. `launchCommand` from the catalog, if it belongs to this plugin (`pluginId:<name>` or just `<name>`) and exists;
+ * 2. otherwise `pluginId:open`, `:play`, `:launch`, `:open-hub`, `:open-game` or `:start`, if one exists;
+ * 3. otherwise nothing (the hub opens the game's settings instead).
+ * Before 1.2.0 a missing command fell back to the plugin's first command, which could be anything (e.g. "reset").
  */
 export function resolveLaunchCommand(
   pluginId: string,
   launchCommand: string | null | undefined,
   commandIds: string[],
 ): string | null {
-  const mine = commandIds.filter((id) => id === pluginId || id.startsWith(pluginId + ":"));
-  if (launchCommand) {
-    const full = launchCommand.includes(":") ? launchCommand : `${pluginId}:${launchCommand}`;
-    if (commandIds.includes(full)) return full;
+  if (!pluginId) return null;
+  const prefix = pluginId + ":";
+  const mine = new Set(commandIds.filter((id) => id.startsWith(prefix) && id.length > prefix.length));
+  const lc = (launchCommand ?? "").trim();
+  if (lc) {
+    const full = lc.includes(":") ? lc : prefix + lc;
+    if (full.startsWith(prefix) && mine.has(full)) return full;
   }
-  const preferred = mine.find((id) => /:(open|play|launch)(-|$)/i.test(id) || /:(open|play|launch)$/i.test(id));
-  return preferred ?? mine[0] ?? null;
+  for (const suffix of SAFE_LAUNCH_SUFFIXES) {
+    if (mine.has(prefix + suffix)) return prefix + suffix;
+  }
+  return null;
 }
 
 export function listPluginCommandIds(commands: CommandDir | undefined): string[] {

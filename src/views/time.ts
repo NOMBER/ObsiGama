@@ -1,8 +1,16 @@
 // Localized dates without moment: uses Obsidian's UI language.
 import { getLanguage } from "obsidian";
 
-function locale(): string | undefined {
-  try { return getLanguage() || undefined; } catch { return undefined; }
+import { currentLang, locale as langLocale } from "../i18n";
+
+/** Obsidian's UI language, or "en" (getLanguage() is 1.8.7+, our minAppVersion; guarded anyway). */
+export function obsidianLanguage(): string {
+  try { return getLanguage() || "en"; } catch { return "en"; }
+}
+
+/** Dates follow the hub language (which follows Obsidian unless the player picked one). */
+function locale(): string {
+  return langLocale(currentLang());
 }
 
 /** e.g. "11 November 2026" / "11 ноября 2026 г." */
