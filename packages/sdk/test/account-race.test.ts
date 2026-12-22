@@ -98,7 +98,7 @@ function hub(srv: ReturnType<typeof server>, checksAccountKey: boolean) {
 const plugin = { app: {}, manifest: { id: "test-game" } };
 async function linkedClient(h: ReturnType<typeof hub>, st = heldStorage()) {
   const c = await SClient.create({ plugin, manifest: G, storage: st, platform: () => h.api, setTimer: () => 0, clearTimer: () => {}, log: () => {} });
-  await c.setConnect(true); // links A, sends the backfill snapshot
+  await c.setConnect(true); // links A (SDK 0.2.3: nothing attributed to A yet, so no snapshot is sent)
   return { c, st };
 }
 const sentTo = (h: ReturnType<typeof hub>, k: string) => h.sent.filter((s) => s.auth === k).flatMap((s) => s.events);
@@ -119,7 +119,7 @@ for (const checksAccountKey of [true, false]) {
       await done; await c.flush(); await tick(20);
       expect(sentTo(h, "s1:b")).toEqual([]);  // never with B's auth
       expect(srv.get("s1:b")).toEqual({ runs: 0, kills: 0 });
-      expect(h.sent.length).toBe(1); // only the backfill snapshot sent before
+      expect(h.sent.length).toBe(0); // SDK 0.2.3: nothing sent before (0.2.2 sent an empty backfill snapshot)
       // back to A: the run goes to A exactly once
       h.switchTo("a");
       await c.syncNow();
@@ -183,7 +183,7 @@ describe("account switch while a request is in flight (hub verifies accountKey a
     h.switchTo("a");
     await c.syncNow();                        // resend to A: duplicates, no double counting
     expect(srv.get("s1:a")).toMatchObject({ runs: 1, kills: 5 });
-    expect(h.sent.filter((s) => s.auth === "s1:a").length).toBeGreaterThanOrEqual(3); // backfill, lost, resend
+    expect(h.sent.filter((s) => s.auth === "s1:a").length).toBeGreaterThanOrEqual(2); // lost, resend (SDK 0.2.3: no empty backfill snapshot)
     expect(c.getStatus().pending).toBe(0);
   });
 });

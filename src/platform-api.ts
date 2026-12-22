@@ -1,7 +1,7 @@
 // The in-process API game plugins use (through @obsigama/sdk). OBSIGAMA holds the session; games never see keys.
 import { App, Modal, Setting } from "obsidian";
 import {
-  FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, PROTOCOL_VERSION, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
+  FEATURE_BATCHED_EVENTS, FEATURE_GAME_SYNC, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, PROTOCOL_VERSION, type GameSyncHandle, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
   type SubmitRequest, type SubmitResponse,
 } from "@obsigama/sdk";
 import { t } from "./i18n";
@@ -16,6 +16,8 @@ export class SPlatformAPI implements PlatformAPI {
   readonly platformName = PLATFORM_NAME;
   private subs = new Set<(s: PlatformStatus) => void>();
   private pendingLinks = new Map<string, Promise<LinkResponse>>();
+  /** feature game-sync: SDK clients of the games running now, by plugin id (the Library's "Sync now") */
+  readonly gameSync = new GameSyncRegistry();
 
   constructor(private plugin: SPlugin) {
     plugin.backend.onChange(() => this.notify());
@@ -26,7 +28,7 @@ export class SPlatformAPI implements PlatformAPI {
    * (migration 7); until then games send one event per run, which every server counts.
    */
   get features(): readonly string[] {
-    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT] : [FEATURE_IMPORT_CONSENT];
+    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, FEATURE_GAME_SYNC] : [FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, FEATURE_GAME_SYNC];
   }
 
   getStatus(): PlatformStatus {
@@ -45,6 +47,10 @@ export class SPlatformAPI implements PlatformAPI {
   notify(): void {
     const st = this.getStatus();
     for (const cb of this.subs) { try { cb(st); } catch (e) { console.error("[OBSIGAMA] status listener", e); } }
+  }
+
+  registerGameSync(handle: GameSyncHandle): () => void {
+    return this.gameSync.register(handle);
   }
 
   isLinked(gameId: string): boolean {
@@ -68,16 +74,15 @@ export class SPlatformAPI implements PlatformAPI {
     }
     // import-consent: progress synced to another account before, or results that belong to no account yet,
     // always need a fresh "yes" that names the account
-    const unassigned = unassignedCount(req);
-    if (!linkNeedsDialog(req, this.isLinked(req.gameId))) return Promise.resolve({ ok: true, userId: st.userId });
+    if (!linkNeedsDialog(req, this.isLinked(req.gameId))) return Promise.resolve({ ok: true, userId: st.userId, importLocal: false, assignUnassigned: false });
     const accountKey = this.plugin.backend.status().accountKey;
     if (!accountKey) return Promise.resolve({ ok: false, error: "signed-out" });
-    const pendingKey = `${accountKey}::${req.gameId}`;
+    const pendingKey = `${accountKey}::${req.gameId}::${req.intent === "import" ? "import" : "link"}`;
     const existing = this.pendingLinks.get(pendingKey);
     if (existing) return existing;
     const userId = st.userId;
     const p = new Promise<LinkResponse>((resolve) => {
-      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, req.importLocal === true, unassigned, (allowed) => {
+      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, consentChoices(req), (allowed, picked) => {
         this.pendingLinks.delete(pendingKey);
         if (!allowed) return resolve({ ok: false, error: "denied" });
         // the player may have switched account while the dialog was open: the answer is only for the account it named
@@ -85,7 +90,7 @@ export class SPlatformAPI implements PlatformAPI {
         addLink(this.plugin.settings.linkedGames, accountKey, userId, req.gameId, req.name, Date.now());
         void this.plugin.saveSettings(false).finally(() => {
           this.notify();
-          resolve({ ok: true, userId });
+          resolve({ ok: true, userId, importLocal: picked.importLocal, assignUnassigned: picked.assignUnassigned });
         });
       }).open();
     });
@@ -173,52 +178,126 @@ export function submitAccountMatches(expected: string, currentKey: string | null
 }
 
 /** Results the game says belong to no account yet (SDK 0.2.0+), sanitised. */
+/** Handles registered by games' SDK clients (feature game-sync). Keyed by the plugin id Obsidian reports. */
+export class GameSyncRegistry {
+  private byPlugin = new Map<string, GameSyncHandle>();
+  private subs = new Set<() => void>();
+  register(h: GameSyncHandle): () => void {
+    if (!h || typeof h.pluginId !== "string" || typeof h.syncNow !== "function" || typeof h.status !== "function") return () => {};
+    this.byPlugin.set(h.pluginId, h);
+    let off: (() => void) | null = null;
+    try { off = typeof h.onStatus === "function" ? h.onStatus(() => this.changed()) : null; } catch { off = null; }
+    this.changed();
+    return () => {
+      if (this.byPlugin.get(h.pluginId) === h) this.byPlugin.delete(h.pluginId);
+      try { off?.(); } catch { /* ignore */ }
+      this.changed();
+    };
+  }
+  get(pluginId: string): GameSyncHandle | null {
+    return this.byPlugin.get(pluginId) ?? null;
+  }
+  onChange(cb: () => void): () => void {
+    this.subs.add(cb);
+    return () => this.subs.delete(cb);
+  }
+  private changed(): void {
+    for (const cb of this.subs) { try { cb(); } catch (e) { console.error("[OBSIGAMA] game sync listener", e); } }
+  }
+}
+
 export function unassignedCount(req: Pick<LinkRequest, "unassigned">): number {
   const n = req.unassigned;
   return typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
 }
 
 /** The consent dialog is skipped only for a game already allowed for this account that brings nothing new to add. */
-export function linkNeedsDialog(req: Pick<LinkRequest, "importLocal" | "unassigned">, alreadyLinked: boolean): boolean {
-  return !alreadyLinked || req.importLocal === true || unassignedCount(req) > 0;
+export function linkNeedsDialog(req: Pick<LinkRequest, "importLocal" | "unassigned" | "intent">, alreadyLinked: boolean): boolean {
+  return !alreadyLinked || req.importLocal === true || unassignedCount(req) > 0 || req.intent === "import";
+}
+
+/** How many items of local progress a game says it could import (sanitised). */
+export function importableCount(req: Pick<LinkRequest, "importable">): number {
+  const c = req.importable;
+  if (!c || typeof c !== "object") return 0;
+  let n = 0;
+  for (const v of [c.stats, c.best, c.achievements]) if (typeof v === "number" && Number.isFinite(v)) n += Math.max(0, Math.floor(v));
+  return n;
+}
+
+export interface ConsentChoices {
+  /** "Import local progress" dialog: allowing means importing, nothing else is asked */
+  importOnly: boolean;
+  /** items of local progress (0: no import checkbox) */
+  importable: number;
+  importDefault: boolean;
+  /** the progress here was synced to another account before (warning) */
+  otherAccount: boolean;
+  unassigned: number;
+  assignDefault: boolean;
+}
+
+/**
+ * IV-A.6: allowing a game never imports this device's local progress by itself. Import is a checkbox, off unless the
+ * player pressed "Import local progress". Unassigned results: ticked for "Add to @user" and for the very first
+ * connection of this device (they were waiting for it), unticked when the device was linked to another account before.
+ */
+export function consentChoices(req: Pick<LinkRequest, "importLocal" | "unassigned" | "intent" | "importable">): ConsentChoices {
+  const importOnly = req.intent === "import";
+  const importable = importableCount(req);
+  const unassigned = importOnly ? 0 : unassignedCount(req);
+  return {
+    importOnly, importable,
+    importDefault: importOnly,
+    otherAccount: req.importLocal === true && !importOnly,
+    unassigned,
+    assignDefault: unassigned > 0 && (req.intent === "assign" || req.importLocal !== true),
+  };
 }
 
 class ConsentModal extends Modal {
   private decided = false;
-  constructor(app: App, private gameName: string, private username: string | null, private importLocal: boolean,
-    private unassigned: number, private done: (allowed: boolean) => void) {
+  private picked: { importLocal: boolean; assignUnassigned: boolean };
+  constructor(app: App, private gameName: string, private username: string | null, private c: ConsentChoices,
+    private done: (allowed: boolean, picked: { importLocal: boolean; assignUnassigned: boolean }) => void) {
     super(app);
+    this.picked = { importLocal: c.importDefault, assignUnassigned: c.assignDefault };
   }
   onOpen(): void {
-    const { contentEl } = this;
-    this.setTitle(t("modal.cTitle", { game: this.gameName, brand: PLATFORM_NAME }));
+    const { contentEl, c } = this;
     const who = this.username ? t("modal.cWhoUser", { brand: PLATFORM_NAME, name: this.username }) : t("modal.cWho", { brand: PLATFORM_NAME });
-    contentEl.createEl("p", {
-      text: t("modal.cBody", { game: this.gameName, who, brand: PLATFORM_NAME }),
-    });
-    if (this.importLocal) {
-      contentEl.createEl("p", {
-        cls: "mod-warning",
-        text: t("modal.cImport", { who }),
-      });
-    }
-    if (this.unassigned > 0) {
-      contentEl.createEl("p", {
-        cls: "mod-warning",
-        text: t("modal.cUnassigned", { n: this.unassigned, who }),
-      });
+    const at = this.username ? "@" + this.username : PLATFORM_NAME;
+    if (c.importOnly) {
+      this.setTitle(t("modal.iTitle", { who: at }));
+      contentEl.createEl("p", { text: t("modal.iBody", { game: this.gameName, n: c.importable, who }) });
+    } else {
+      this.setTitle(t("modal.cTitle", { game: this.gameName, brand: PLATFORM_NAME }));
+      contentEl.createEl("p", { text: t("modal.cBody2", { game: this.gameName, who, brand: PLATFORM_NAME }) });
+      if (c.otherAccount) contentEl.createEl("p", { cls: "mod-warning", text: t("modal.cOther") });
+      if (c.importable > 0) {
+        new Setting(contentEl)
+          .setName(t("modal.cImportToggle", { who: at }))
+          .setDesc(t("modal.cImportDesc", { n: c.importable }))
+          .addToggle((tg) => tg.setValue(this.picked.importLocal).onChange((v) => { this.picked.importLocal = v; }));
+      }
+      if (c.unassigned > 0) {
+        new Setting(contentEl)
+          .setName(t("modal.cAssignToggle", { n: c.unassigned }))
+          .setDesc(t("modal.cAssignDesc"))
+          .addToggle((tg) => tg.setValue(this.picked.assignUnassigned).onChange((v) => { this.picked.assignUnassigned = v; }));
+      }
     }
     new Setting(contentEl)
       .addButton((b) => b.setButtonText(t("modal.notNow")).onClick(() => this.finish(false)))
-      .addButton((b) => b.setButtonText(t("modal.allow")).setCta().onClick(() => this.finish(true)));
+      .addButton((b) => b.setButtonText(c.importOnly ? t("modal.import") : t("modal.allow")).setCta().onClick(() => this.finish(true)));
   }
   private finish(v: boolean): void {
     this.decided = true;
-    this.done(v);
+    this.done(v, this.c.importOnly ? { importLocal: true, assignUnassigned: false } : { ...this.picked });
     this.close();
   }
   onClose(): void {
     this.contentEl.empty();
-    if (!this.decided) this.done(false);
+    if (!this.decided) this.done(false, { importLocal: false, assignUnassigned: false });
   }
 }
