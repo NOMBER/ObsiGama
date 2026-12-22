@@ -1,7 +1,7 @@
 // The in-process API game plugins use (through @obsigama/sdk). OBSIGAMA holds the session; games never see keys.
 import { App, Modal, Setting } from "obsidian";
 import {
-  FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, PROTOCOL_VERSION, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
+  FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, PROTOCOL_VERSION, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
   type SubmitRequest, type SubmitResponse,
 } from "@obsigama/sdk";
 import { PLATFORM_NAME } from "./brand";
@@ -25,7 +25,7 @@ export class SPlatformAPI implements PlatformAPI {
    * (migration 7); until then games send one event per run, which every server counts.
    */
   get features(): readonly string[] {
-    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT] : [FEATURE_IMPORT_CONSENT];
+    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES] : [FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES];
   }
 
   getStatus(): PlatformStatus {
@@ -67,16 +67,15 @@ export class SPlatformAPI implements PlatformAPI {
     }
     // import-consent: progress synced to another account before, or results that belong to no account yet,
     // always need a fresh "yes" that names the account
-    const unassigned = unassignedCount(req);
-    if (!linkNeedsDialog(req, this.isLinked(req.gameId))) return Promise.resolve({ ok: true, userId: st.userId });
+    if (!linkNeedsDialog(req, this.isLinked(req.gameId))) return Promise.resolve({ ok: true, userId: st.userId, importLocal: false, assignUnassigned: false });
     const accountKey = this.plugin.backend.status().accountKey;
     if (!accountKey) return Promise.resolve({ ok: false, error: "signed-out" });
-    const pendingKey = `${accountKey}::${req.gameId}`;
+    const pendingKey = `${accountKey}::${req.gameId}::${req.intent === "import" ? "import" : "link"}`;
     const existing = this.pendingLinks.get(pendingKey);
     if (existing) return existing;
     const userId = st.userId;
     const p = new Promise<LinkResponse>((resolve) => {
-      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, req.importLocal === true, unassigned, (allowed) => {
+      new ConsentModal(this.plugin.app, req.name || req.gameId, st.username, consentChoices(req), (allowed, picked) => {
         this.pendingLinks.delete(pendingKey);
         if (!allowed) return resolve({ ok: false, error: "denied" });
         // the player may have switched account while the dialog was open: the answer is only for the account it named
@@ -84,7 +83,7 @@ export class SPlatformAPI implements PlatformAPI {
         addLink(this.plugin.settings.linkedGames, accountKey, userId, req.gameId, req.name, Date.now());
         void this.plugin.saveSettings(false).finally(() => {
           this.notify();
-          resolve({ ok: true, userId });
+          resolve({ ok: true, userId, importLocal: picked.importLocal, assignUnassigned: picked.assignUnassigned });
         });
       }).open();
     });
@@ -178,46 +177,97 @@ export function unassignedCount(req: Pick<LinkRequest, "unassigned">): number {
 }
 
 /** The consent dialog is skipped only for a game already allowed for this account that brings nothing new to add. */
-export function linkNeedsDialog(req: Pick<LinkRequest, "importLocal" | "unassigned">, alreadyLinked: boolean): boolean {
-  return !alreadyLinked || req.importLocal === true || unassignedCount(req) > 0;
+export function linkNeedsDialog(req: Pick<LinkRequest, "importLocal" | "unassigned" | "intent">, alreadyLinked: boolean): boolean {
+  return !alreadyLinked || req.importLocal === true || unassignedCount(req) > 0 || req.intent === "import";
+}
+
+/** How many items of local progress a game says it could import (sanitised). */
+export function importableCount(req: Pick<LinkRequest, "importable">): number {
+  const c = req.importable;
+  if (!c || typeof c !== "object") return 0;
+  let n = 0;
+  for (const v of [c.stats, c.best, c.achievements]) if (typeof v === "number" && Number.isFinite(v)) n += Math.max(0, Math.floor(v));
+  return n;
+}
+
+export interface ConsentChoices {
+  /** "Import local progress" dialog: allowing means importing, nothing else is asked */
+  importOnly: boolean;
+  /** items of local progress (0: no import checkbox) */
+  importable: number;
+  importDefault: boolean;
+  /** the progress here was synced to another account before (warning) */
+  otherAccount: boolean;
+  unassigned: number;
+  assignDefault: boolean;
+}
+
+/**
+ * IV-A.6: allowing a game never imports this device's local progress by itself. Import is a checkbox, off unless the
+ * player pressed "Import local progress". Unassigned results: ticked for "Add to @user" and for the very first
+ * connection of this device (they were waiting for it), unticked when the device was linked to another account before.
+ */
+export function consentChoices(req: Pick<LinkRequest, "importLocal" | "unassigned" | "intent" | "importable">): ConsentChoices {
+  const importOnly = req.intent === "import";
+  const importable = importableCount(req);
+  const unassigned = importOnly ? 0 : unassignedCount(req);
+  return {
+    importOnly, importable,
+    importDefault: importOnly,
+    otherAccount: req.importLocal === true && !importOnly,
+    unassigned,
+    assignDefault: unassigned > 0 && (req.intent === "assign" || req.importLocal !== true),
+  };
 }
 
 class ConsentModal extends Modal {
   private decided = false;
-  constructor(app: App, private gameName: string, private username: string | null, private importLocal: boolean,
-    private unassigned: number, private done: (allowed: boolean) => void) {
+  private picked: { importLocal: boolean; assignUnassigned: boolean };
+  constructor(app: App, private gameName: string, private username: string | null, private c: ConsentChoices,
+    private done: (allowed: boolean, picked: { importLocal: boolean; assignUnassigned: boolean }) => void) {
     super(app);
+    this.picked = { importLocal: c.importDefault, assignUnassigned: c.assignDefault };
   }
   onOpen(): void {
-    const { contentEl } = this;
-    this.setTitle(`Connect ${this.gameName} to ${PLATFORM_NAME}?`);
+    const { contentEl, c } = this;
     const who = `your ${PLATFORM_NAME} account${this.username ? ` @${this.username}` : ""}`;
-    contentEl.createEl("p", {
-      text: `${this.gameName} will send your stats, best scores and achievements to ${who} after each run, including progress you made before. It never gets your password or login token. You can disconnect it any time in ${PLATFORM_NAME} settings.`,
-    });
-    if (this.importLocal) {
+    if (c.importOnly) {
+      this.setTitle(`Import local progress into ${this.username ? "@" + this.username : PLATFORM_NAME}?`);
       contentEl.createEl("p", {
-        cls: "mod-warning",
-        text: `The progress saved in this vault was synced to another account before. If you allow, it will also be added to ${who}. Choose "Not now" to keep it only on the other account.`,
+        text: `${this.gameName} will add the progress saved on this device (${c.importable} stat(s), best score(s) and achievement(s)) to ${who}. Totals are merged (the higher value is kept), nothing is removed. This cannot be undone from the game.`,
       });
-    }
-    if (this.unassigned > 0) {
+    } else {
+      this.setTitle(`Connect ${this.gameName} to ${PLATFORM_NAME}?`);
       contentEl.createEl("p", {
-        cls: "mod-warning",
-        text: `${this.unassigned} result(s) recorded in this vault belong to no account yet (played while sync was off, while signed out, or while another account was signed in). If you allow, they will be added to ${who}. Choose "Not now" to keep them only on this device.`,
+        text: `${this.gameName} will send your results to ${who} after each run. It never gets your password or login token. You can disconnect it any time in ${PLATFORM_NAME} settings.`,
       });
+      if (c.otherAccount) {
+        contentEl.createEl("p", { cls: "mod-warning", text: `The progress saved in this vault was synced to another account before. It stays with that account unless you choose to import it below.` });
+      }
+      if (c.importable > 0) {
+        new Setting(contentEl)
+          .setName(`Import local progress into ${this.username ? "@" + this.username : "this account"}`)
+          .setDesc(`${c.importable} stat(s), best score(s) and achievement(s) saved on this device. Off: only results from now on are sent.`)
+          .addToggle((tg) => tg.setValue(this.picked.importLocal).onChange((v) => { this.picked.importLocal = v; }));
+      }
+      if (c.unassigned > 0) {
+        new Setting(contentEl)
+          .setName(`Add ${c.unassigned} unassigned result(s)`)
+          .setDesc(`Recorded in this vault without an account (sync off, signed out, or another account signed in). Off: they stay only on this device.`)
+          .addToggle((tg) => tg.setValue(this.picked.assignUnassigned).onChange((v) => { this.picked.assignUnassigned = v; }));
+      }
     }
     new Setting(contentEl)
       .addButton((b) => b.setButtonText("Not now").onClick(() => this.finish(false)))
-      .addButton((b) => b.setButtonText("Allow").setCta().onClick(() => this.finish(true)));
+      .addButton((b) => b.setButtonText(c.importOnly ? "Import" : "Allow").setCta().onClick(() => this.finish(true)));
   }
   private finish(v: boolean): void {
     this.decided = true;
-    this.done(v);
+    this.done(v, this.c.importOnly ? { importLocal: true, assignUnassigned: false } : { ...this.picked });
     this.close();
   }
   onClose(): void {
     this.contentEl.empty();
-    if (!this.decided) this.done(false);
+    if (!this.decided) this.done(false, { importLocal: false, assignUnassigned: false });
   }
 }
