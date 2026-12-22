@@ -42,6 +42,11 @@ else retryLater(runId);                           // same call again later; neve
 
 ## Changelog
 
+- **0.2.3** — account integrity (Stage IV-A.6H). Connecting a game to an account is no longer an import: the snapshot
+  for an account carries only progress attributed to it (its own runs, unassigned results the player added, an
+  explicit import). New `importLocalProgress()`, `SyncStatus.importable` / `importedAt`, LinkRequest `intent` /
+  `importable`, LinkResponse `importLocal` / `assignUnassigned`, hub feature `link-choices`. State file: new
+  `accounts` map; 0.2.2 files load with nothing attributed (no owner guessed, queues kept).
 - **0.2.2** — audit fixes (Stage IV-A.5E). Protocol, state file and API unchanged; drop-in for 0.2.1.
   - Keys `<opId>#n` no longer depend on the local state: every stat, score and achievement of the call keeps its
     position even when it adds no event (already unlocked, refused by the manifest). 0.2.1 shifted the following keys,

@@ -206,6 +206,26 @@ Drop-in for 0.2.1 (same protocol, state file and API): positional `<opId>#n` key
 queued for another account or for none, server unlocks applied only for the account still signed in. See the changelog
 in `packages/sdk/README.md`.
 
+## SDK 0.2.3: connecting is not importing (draft, Stage IV-A.6)
+
+0.2.2 queued, after every consent, a snapshot of the device-wide totals for the account that was just allowed. On a
+shared device this put account A's runs, stats, best scores and achievements into account B (reproduced on Postgres v7
+with Mini Old Games and HELLVAULT). 0.2.3 keeps per-account progress (`accounts` in the state file) built only from
+results queued for that account, unassigned results the player added to it and an explicit import, and the snapshot
+carries only that.
+
+- **Connect without import** is the default. `importTotals()` (called by games on start) only fills local totals.
+- **Import local progress** is a separate explicit action: `client.importLocalProgress()` (a button in
+  `addConnectSetting`) opens the hub's dialog that names the account and the counts; nothing is imported on "Not now",
+  with an older hub (no `link-choices`) or when the account changed while the dialog was open.
+- **Add unassigned results** stays separate (`assignUnassigned()` or a toggle in the consent dialog, ticked only on the
+  device's first connection or for "Add to @user").
+- Migration from 0.2.2: nothing is attributed and no owner is guessed; queues are kept and delivered to the account
+  they were made for; local totals stay and can be imported explicitly.
+- Contract change: a test or a game that expected the consent to back-fill device totals must now import explicitly.
+- Old games on SDK ≤ 0.2.2 with the new hub still send device totals after a consent (the SDK does that, not the
+  hub); updating the game's SDK is the fix.
+
 ## The two existing games
 
 - `examples/mini-old-games/` — [Mini Old Games](https://github.com/NOMBER/Mini-Old-Games) (plugin id `good-old-games`,

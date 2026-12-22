@@ -13,15 +13,19 @@ export const PLATFORM_UNLOAD_EVENT = "obsigama:unload";
 /** Bump only on breaking changes of PlatformAPI. Additions (optional fields, features) keep version 1. */
 export const PROTOCOL_VERSION = 1;
 /** Version of this SDK, sent with every batch so the hub can tell old and new games apart. */
-export const SDK_VERSION = "0.2.2";
+export const SDK_VERSION = "0.2.3";
 /**
  * Optional capabilities a hub may list in `PlatformAPI.features`.
  * - `batched-events`: the server accepts `sessions` roll-ups and `stat` events with `n` (several runs in one event).
  *   Without it the SDK splits those events into ordinary per-run events with derived idempotency keys.
  * - `import-consent`: `requestLink({ importLocal: true })` always asks the player, even if the game is already allowed.
+ * - `link-choices` (hub 2.0.0+, SDK 0.2.3): the consent dialog lets the player choose separately whether to import this
+ *   device's local progress and whether to add the unassigned results, and LinkResponse reports both choices.
+ *   Without it the SDK never imports local progress through the dialog (connect only).
  */
 export const FEATURE_BATCHED_EVENTS = "batched-events";
 export const FEATURE_IMPORT_CONSENT = "import-consent";
+export const FEATURE_LINK_CHOICES = "link-choices";
 
 export type StatValue = number | string;
 
@@ -155,9 +159,27 @@ export interface LinkRequest {
    * added to the account signed in now, so the hub's dialog should say so.
    */
   unassigned?: number;
+  /**
+   * SDK 0.2.3: why the dialog opens. "connect" (default): allow the game, nothing imported unless the player ticks it;
+   * "import": the player pressed "Import local progress"; "assign": the player pressed "Add to @user".
+   */
+  intent?: "connect" | "import" | "assign";
+  /**
+   * SDK 0.2.3: this device has local progress not attributed to the account yet (counts per kind), so the dialog may
+   * offer to import it. Never imported without the player's explicit choice.
+   */
+  importable?: { stats: number; best: number; achievements: number };
 }
 
-export type LinkResponse = { ok: true; userId: string } | { ok: false; error: PlatformError | "denied"; message?: string };
+export type LinkResponse =
+  | {
+    ok: true; userId: string;
+    /** hubs with `link-choices`: the player chose to import this device's local progress into the account */
+    importLocal?: boolean;
+    /** hubs with `link-choices`: the player chose to add the unassigned results to the account */
+    assignUnassigned?: boolean;
+  }
+  | { ok: false; error: PlatformError | "denied"; message?: string };
 
 /** What OBSIGAMA exposes as `plugin.api`. */
 export interface PlatformAPI {
@@ -175,4 +197,32 @@ export interface PlatformAPI {
   submit(req: SubmitRequest): Promise<SubmitResponse>;
   /** Opens the OBSIGAMA hub view (sign-in / profile). */
   openHub(): void;
+  /**
+   * SDK 0.2.3 / feature `game-sync`: a game's SDK client registers a narrow handle so the hub's Library can show this
+   * game's real sync state and run its own "Sync now". Returns the unregister function. The handle gives the hub no
+   * access to the game's data, only these calls.
+   */
+  registerGameSync?(handle: GameSyncHandle): () => void;
+}
+
+export const FEATURE_GAME_SYNC = "game-sync";
+
+/** What the hub may know about one game's sync (no data, no queue contents). */
+export interface GameSyncInfo {
+  /** SyncState of the game's SDK client: off, needs-link, syncing, synced, pending, error, signed-out, ... */
+  state: string;
+  pending: number;
+  unassigned: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface GameSyncHandle {
+  gameId: string;
+  pluginId: string;
+  sdkVersion: string;
+  status(): GameSyncInfo;
+  /** Same as the game's own "Sync now" (may show the consent dialog). Resolves with the state after it. */
+  syncNow(): Promise<GameSyncInfo>;
+  onStatus(cb: (s: GameSyncInfo) => void): () => void;
 }
