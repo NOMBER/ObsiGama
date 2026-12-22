@@ -17,6 +17,7 @@ run "$DB" supabase/tests/stub_supabase.sql
 for f in supabase/migrations/*.sql; do run "$DB" "$f" >/dev/null; done
 run "$DB" supabase/tests/smoke.sql
 run "$DB" supabase/tests/stage1.sql
+run "$DB" supabase/tests/security_audit.sql
 
 echo "== upgrade path (${DB}_upgrade): 1.1.0 schema with data, then migration 7"
 psql -v ON_ERROR_STOP=1 -q -d postgres -c "drop database if exists ${DB}_upgrade" -c "create database ${DB}_upgrade"

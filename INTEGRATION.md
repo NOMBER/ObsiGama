@@ -200,6 +200,12 @@ Server-side dedup stays `ingest_log` (v7 deletes no keys, but the schema allows 
 job is planned); a long-term design is in
 HELLVAULT `docs/OBSIGAMA_RUN_ACCOUNTING_PROPOSAL.md`.
 
+## SDK 0.2.2: audit fixes (draft, Stage IV-A.5)
+
+Drop-in for 0.2.1 (same protocol, state file and API): positional `<opId>#n` keys, snapshots that never include results
+queued for another account or for none, server unlocks applied only for the account still signed in. See the changelog
+in `packages/sdk/README.md`.
+
 ## The two existing games
 
 - `examples/mini-old-games/` — [Mini Old Games](https://github.com/NOMBER/Mini-Old-Games) (plugin id `good-old-games`,

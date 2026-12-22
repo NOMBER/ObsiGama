@@ -12,7 +12,7 @@ import {
   applyResults, backoffMs, compact, insertSnapshot, newIdem, pendingDeltas, relieve, ROLLUP_AT, SERVER_DEFAULT_MAX_DELTA, takeBatch,
 } from "./queue";
 import {
-  applyAchievement, applyScore, applyStat, evaluateRules, normalizeState, snapshotPayload,
+  applyAchievement, applyScore, applyStat, evaluateRules, normalizeState, snapshotPayload, type SnapshotExclusions,
   type LocalState,
 } from "./state";
 import { pluginFileStorage, type PluginLike, type SdkStorage } from "./storage";
@@ -267,20 +267,25 @@ export class SClient {
       }
       const run = (async (): Promise<EndRunResult> => {
         const ev: SyncEvent[] = [];
+        // SDK 0.2.2: every input item has a fixed position, used or not. A key never depends on the current local state
+        // (an achievement already unlocked, a stat the manifest refuses), so a repeat after a restore gets the same keys.
         let n = 0;
         const key = () => (op ? `${op}#${n++}` : newIdem(at));
         ev.push({ idem: key(), at, type: "session", payload: { durationMs: dur } });
         for (const [id, v] of stats) {
-          if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: key(), at, type: "stat", payload: { id, value: v } });
+          const k = key();
+          if (applyStat(this.state, this.manifest, id, v, at)) ev.push({ idem: k, at, type: "stat", payload: { id, value: v } });
           else this.log(`[OBSIGAMA SDK] unknown or invalid stat "${id}"`);
         }
         for (const [lb, v] of scores) {
-          if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: key(), at, type: "score", payload: { lb, value: v } });
+          const k = key();
+          if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: k, at, type: "score", payload: { lb, value: v } });
           else this.log(`[OBSIGAMA SDK] invalid score for "${lb}"`);
         }
         for (const id of achs) {
+          const k = key();
           if (applyAchievement(this.state, this.manifest, id, at)) {
-            ev.push({ idem: key(), at, type: "achievement", payload: { id, unlockedAt: at } });
+            ev.push({ idem: k, at, type: "achievement", payload: { id, unlockedAt: at } });
             this.emit("achievement", { id, source: "local" });
           }
         }
@@ -533,8 +538,10 @@ export class SClient {
 
     if (!sameAccount(this.state.snapshotFor, ps)) {
       const at = this.now();
-      const pending = pendingDeltas(this.state.queue, key, (id) => mergeCap(findStat(this.manifest, id)));
-      this.state.queue = insertSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", acct: key, payload: snapshotPayload(this.state, this.manifest, pending) });
+      // SDK 0.2.2: every queued delta is subtracted (this account's go out as events; another account's or unassigned
+      // ones are not this account's), and values that may come from queued results of others are left out
+      const pending = pendingDeltas(this.state.queue, key, (id) => mergeCap(findStat(this.manifest, id)), true);
+      this.state.queue = insertSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", acct: key, payload: snapshotPayload(this.state, this.manifest, pending, foreignExclusions(this.state.queue, key)) });
       this.state.snapshotFor = key;
     }
     this.state.queue = compact(this.state.queue, (id) => mergeCap(findStat(this.manifest, id)));
@@ -580,7 +587,8 @@ export class SClient {
       // badges are shown only if that account is still the one signed in
       const sameStill = this.stillSendable(api, key);
       if (sameStill) this.state.server = { ...resp.stats };
-      for (const id of resp.unlocked) {
+      // achievements the server unlocked for `key`: only taken over while that account is still the one signed in
+      if (sameStill) for (const id of resp.unlocked) {
         if (applyAchievement(this.state, this.manifest, id, this.now())) this.emit("achievement", { id, source: "server" });
       }
       if (sameStill) for (const b of resp.badges ?? []) this.emit("badge", b);
@@ -776,6 +784,18 @@ function accountKeyOf(ps: PlatformStatus): string | null {
 function sameAccount(stored: string | null | undefined, ps: PlatformStatus): boolean {
   if (stored == null) return false;
   return stored === accountKeyOf(ps) || (ps.userId != null && stored === ps.userId);
+}
+
+/** What a snapshot for `key` must leave out: see SnapshotExclusions (exported for tests). */
+export function foreignExclusions(q: SyncEvent[], key: string): SnapshotExclusions {
+  const ex: SnapshotExclusions = { since: null, stats: new Set(), boards: new Set() };
+  for (const e of q) {
+    if (e.type === "snapshot" || (e.acct ?? null) === key) continue;
+    ex.since = ex.since == null ? e.at : Math.min(ex.since, e.at);
+    if (e.type === "stat") ex.stats.add(e.payload.id);
+    else if (e.type === "score") ex.boards.add(e.payload.lb);
+  }
+  return ex;
 }
 
 /** How far unsent deltas of a stat may be merged: never past the per-event cap the server applies. */
