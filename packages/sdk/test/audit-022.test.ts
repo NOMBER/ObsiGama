@@ -73,7 +73,7 @@ describe("E1: a snapshot never carries results that belong to another account or
     const snap = snapshots(h, "srv:u1").at(-1)!;
     expect(snap.payload.stats.kills).toBe(2);
     expect(snap.payload.stats.best_wave).toBeUndefined();
-    expect(snap.payload.best.score).toBeUndefined(); // 999 is B's; A's 100 already went out as its own score event
+    expect(snap.payload.best.score).toBe(100); // SDK 0.2.3: A's own best (attributed to A); 999 is B's and is not in it
     expect(snap.payload.achievements.nohit).toBeUndefined();
     // B's results still wait, unassigned, for an explicit choice
     expect(c.getStatus().unassigned).toBeGreaterThan(0);

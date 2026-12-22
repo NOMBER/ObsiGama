@@ -242,7 +242,9 @@ describe("account isolation", () => {
     await c.syncNow();
     await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
     expect(srv.get("u1").runs).toBe(1);
-    expect(srv.get("u1").stats.kills).toBe(5);
+    // SDK 0.2.3: only u1's own run (2 kills). 0.2.2 also put u2's 3 kills into u1's snapshot after the consent
+    // (device-wide totals); allowing the game is no longer an import of local progress.
+    expect(srv.get("u1").stats.kills).toBe(2);
   });
 
   it("after an account switch, new results never go into the previous account's queue; they wait for an explicit choice", async () => {

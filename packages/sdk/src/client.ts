@@ -5,15 +5,15 @@
 import type { GameManifest, StatDef } from "./manifest";
 import { findBoard, findStat, validateManifest } from "./manifest";
 import {
-  FEATURE_BATCHED_EVENTS, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
+  FEATURE_BATCHED_EVENTS, FEATURE_LINK_CHOICES, type GameSyncInfo, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
   type AwardedBadge, type EventResult, type PlatformAPI, type PlatformStatus, type StatValue, type SyncEvent,
 } from "./protocol";
 import {
   applyResults, backoffMs, compact, insertSnapshot, newIdem, pendingDeltas, relieve, ROLLUP_AT, SERVER_DEFAULT_MAX_DELTA, takeBatch,
 } from "./queue";
 import {
-  applyAchievement, applyScore, applyStat, evaluateRules, normalizeState, snapshotPayload, type SnapshotExclusions,
-  type LocalState,
+  accountSnapshot, applyAchievement, applyScore, applyStat, attributeEvents, emptyAccount, evaluateRules, importableCounts, importIntoAccount,
+  normalizeState, type SnapshotExclusions, type LocalState,
 } from "./state";
 import { pluginFileStorage, type PluginLike, type SdkStorage } from "./storage";
 
@@ -44,6 +44,14 @@ export interface SyncStatus {
   lastError: string | null;
   platformName: string;
   username: string | null;
+  /**
+   * SDK 0.2.3: local progress of this device that is not attributed to the signed-in account (what "Import local
+   * progress" would add, counted per stat / best score / achievement). 0 when nothing can be imported, or when the
+   * hub has no `link-choices` dialog to confirm it.
+   */
+  importable: number;
+  /** SDK 0.2.3: client time this device's local progress was explicitly imported into the signed-in account */
+  importedAt: number | null;
 }
 
 /** Result of one finished match/run. Everything optional. */
@@ -171,6 +179,8 @@ export class SClient {
   private boundApi: PlatformAPI | null = null;
   private destroyed = false;
   private busy = false;
+  /** SDK 0.2.3: what the next consent dialog is for (see LinkRequest.intent) */
+  private linkIntent: "connect" | "import" | "assign" = "connect";
   private lastStatusKey = "";
 
   private constructor(private opts: SClientOptions) {
@@ -414,14 +424,44 @@ export class SClient {
     if (sameAccount(this.state.linkedUserId, ps) && safeBool(() => api.isLinked(this.manifest.gameId))) {
       const key = accountKeyOf(ps)!;
       this.adoptAccountKey(ps);
-      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+      this.assignTo(key);
       await this.persist();
       this.notifyStatus();
       await this.flush();
     } else {
+      this.linkIntent = "assign";
       await this.flush({ interactive: true }); // the consent dialog assigns them when the player allows it
     }
     return before - this.state.queue.filter((e) => e.acct == null).length;
+  }
+
+  /**
+   * SDK 0.2.3: the player's explicit "Import local progress": adds this device's local totals, best scores and
+   * achievements to the account signed in now, after OBSIGAMA's dialog names the account and what is imported.
+   * Never called by the SDK itself. Returns true when imported (false: denied, not possible, or an older hub).
+   */
+  async importLocalProgress(): Promise<boolean> {
+    if (!this.state.connect || this.destroyed) return false;
+    const api = this.platform();
+    const ps = api ? safe(() => api.getStatus()) : undefined;
+    if (!api || !ps || !ps.enabled || !ps.configured || !ps.signedIn || !ps.userId) return false;
+    if (!safeBool(() => (api.features ?? []).includes(FEATURE_LINK_CHOICES))) return false;
+    const key = accountKeyOf(ps)!;
+    const importable = importableCounts(this.state, this.manifest, key);
+    const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest,
+      importLocal: true, unassigned: 0, intent: "import", importable });
+    if (!res.ok || res.importLocal !== true) return false;
+    const now = safe(() => api.getStatus());
+    if (!now || accountKeyOf(now) !== key) return false; // the account changed while the dialog was open
+    this.adoptAccountKey(now);
+    this.state.linkedUserId = key;
+    this.state.linkDenied = false;
+    importIntoAccount(this.state, this.manifest, key, this.now());
+    this.state.snapshotFor = null;
+    await this.persist();
+    this.notifyStatus(true);
+    await this.flush();
+    return true;
   }
 
   /** Manual "Sync now" (may show OBSIGAMA's consent dialog). */
@@ -444,7 +484,7 @@ export class SClient {
     const firstLink = this.state.linkedUserId == null;
     const noAcct = this.state.queue.filter((e) => e.acct == null).length;
     const unassigned = firstLink ? 0 : noAcct;
-    const base = { pending: this.state.queue.length - unassigned, unassigned, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null };
+    const base = { pending: this.state.queue.length - unassigned, unassigned, lastSyncAt: this.state.lastSyncAt, lastError: this.state.lastError, platformName: this.platformName, username: null as string | null, importable: 0, importedAt: null as number | null };
     if (!this.state.connect) return { ...base, state: "off" };
     const api = this.platform();
     if (!api) return { ...base, state: "no-platform" };
@@ -456,6 +496,11 @@ export class SClient {
     if (!ps.signedIn) return { ...base, state: "signed-out" };
     if (this.state.linkDenied) return { ...base, state: "link-denied" };
     const key = accountKeyOf(ps);
+    if (key && safeBool(() => (api.features ?? []).includes(FEATURE_LINK_CHOICES))) { // older hubs: no import dialog
+      const c = importableCounts(this.state, this.manifest, key);
+      base.importable = c.stats + c.best + c.achievements;
+      base.importedAt = this.state.accounts[key]?.importedAt ?? null;
+    }
     base.pending = this.state.queue.filter((e) => e.acct != null && sameAccount(e.acct, ps)).length + (firstLink ? noAcct : 0);
     if (!sameAccount(this.state.linkedUserId, ps) || !safeBool(() => api.isLinked(this.manifest.gameId))) return { ...base, state: "needs-link" };
     if (this.busy) return { ...base, state: "syncing" };
@@ -517,7 +562,11 @@ export class SClient {
       if (!interactive) return; // never pop a dialog by itself after a run, never send to a new account by itself
       const importLocal = this.state.linkedUserId != null && !sameAccount(this.state.linkedUserId, ps);
       const unassigned = this.state.queue.filter((e) => e.acct == null).length;
-      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest, importLocal, unassigned });
+      const intent = this.linkIntent;
+      this.linkIntent = "connect";
+      const choices = safeBool(() => (api.features ?? []).includes(FEATURE_LINK_CHOICES));
+      const importable = importableCounts(this.state, this.manifest, key);
+      const res = await api.requestLink({ gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, name: this.manifest.name, manifest: this.manifest, importLocal, unassigned, intent, importable });
       if (!res.ok) {
         if (res.error === "denied") this.state.linkDenied = true;
         this.state.lastError = res.message ?? res.error;
@@ -530,8 +579,11 @@ export class SClient {
       this.state.linkedUserId = key;
       this.state.linkDenied = false;
       this.state.snapshotFor = null;
-      // the player just allowed this account in a dialog that named it and the number of unassigned results
-      for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+      // SDK 0.2.3: allowing the game is not consent to import. Unassigned results go to this account only if the player
+      // chose so (hubs with link-choices; older hubs named them in the same dialog). Local progress is imported only by
+      // an explicit choice in a hub with link-choices; older hubs: never (the player can use "Import local progress").
+      if (choices ? res.assignUnassigned === true : true) this.assignTo(key);
+      if (choices && res.importLocal === true) importIntoAccount(this.state, this.manifest, key, this.now());
     }
     this.adoptAccountKey(ps);
     // Unassigned results (acct null) are not touched here: they wait for an explicit choice (assignUnassigned()).
@@ -540,8 +592,15 @@ export class SClient {
       const at = this.now();
       // SDK 0.2.2: every queued delta is subtracted (this account's go out as events; another account's or unassigned
       // ones are not this account's), and values that may come from queued results of others are left out
-      const pending = pendingDeltas(this.state.queue, key, (id) => mergeCap(findStat(this.manifest, id)), true);
-      this.state.queue = insertSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", acct: key, payload: snapshotPayload(this.state, this.manifest, pending, foreignExclusions(this.state.queue, key)) });
+      // SDK 0.2.3: the snapshot carries only the progress attributed to this account (its own queued results, results
+      // the player added to it, an explicit import), never the device-wide totals; its still-queued deltas are subtracted
+      const own = this.state.queue.filter((e) => e.acct === key);
+      const pending = pendingDeltas(own, key, (id) => mergeCap(findStat(this.manifest, id)));
+      const a = this.state.accounts[key];
+      const payload = a ? accountSnapshot(a, this.manifest, pending) : null;
+      if (payload && (Object.keys(payload.stats).length || Object.keys(payload.best).length || Object.keys(payload.achievements).length)) {
+        this.state.queue = insertSnapshot(this.state.queue, { idem: newIdem(at), at, type: "snapshot", acct: key, payload });
+      }
       this.state.snapshotFor = key;
     }
     this.state.queue = compact(this.state.queue, (id) => mergeCap(findStat(this.manifest, id)));
@@ -589,6 +648,7 @@ export class SClient {
       if (sameStill) this.state.server = { ...resp.stats };
       // achievements the server unlocked for `key`: only taken over while that account is still the one signed in
       if (sameStill) for (const id of resp.unlocked) {
+        applyAchievement((this.state.accounts[key] ??= emptyAccount()) as unknown as LocalState, this.manifest, id, this.now());
         if (applyAchievement(this.state, this.manifest, id, this.now())) this.emit("achievement", { id, source: "server" });
       }
       if (sameStill) for (const b of resp.badges ?? []) this.emit("badge", b);
@@ -631,6 +691,17 @@ export class SClient {
     if (this.state.linkedUserId === ps.userId) this.state.linkedUserId = key;
     if (this.state.snapshotFor === ps.userId) this.state.snapshotFor = key;
     for (const e of this.state.queue) if (e.acct === ps.userId) e.acct = key;
+    if (ps.userId && this.state.accounts[ps.userId] && !this.state.accounts[key]) {
+      this.state.accounts[key] = this.state.accounts[ps.userId];
+      delete this.state.accounts[ps.userId];
+    }
+  }
+
+  /** Unassigned results become the account's (attributed, so its snapshot carries them). */
+  private assignTo(key: string): void {
+    const ev = this.state.queue.filter((e) => e.acct == null && e.type !== "snapshot");
+    for (const e of this.state.queue) if (e.acct == null) e.acct = key;
+    if (ev.length) attributeEvents(this.state, this.manifest, key, ev);
   }
 
   private queue(events: SyncEvent[], owner?: string | null): void {
@@ -640,6 +711,7 @@ export class SClient {
     // A repeated operation (endRun with opId) passes the owner it was prepared for.
     const acct = owner !== undefined ? owner : this.accountForNewEvents();
     for (const e of events) e.acct = acct;
+    if (acct != null) attributeEvents(this.state, this.manifest, acct, events); // SDK 0.2.3: the account's own progress
     this.state.queue.push(...events);
     if (this.state.queue.length > ROLLUP_AT) {
       const r = relieve(this.state.queue, {
@@ -678,7 +750,9 @@ export class SClient {
       this.unsubPlatform = null;
       this.boundApi = api;
       if (api) {
-        this.unsubPlatform = safe(() => api.onStatusChange(() => this.onPlatformChange())) ?? null;
+        const offStatus = safe(() => api.onStatusChange(() => this.onPlatformChange())) ?? null;
+        const offGame = typeof api.registerGameSync === "function" ? safe(() => api.registerGameSync!(this.syncHandle())) ?? null : null;
+        this.unsubPlatform = () => { try { offStatus?.(); } catch { /* ignore */ } try { offGame?.(); } catch { /* ignore */ } };
         this.onPlatformChange();
       }
     };
@@ -691,6 +765,20 @@ export class SClient {
       ws?.onLayoutReady?.(attach);
     } catch { /* not in Obsidian (tests) */ }
     attach();
+  }
+
+  /** SDK 0.2.3: the narrow handle the hub's Library uses for this game's "Sync now" (feature `game-sync`). */
+  private syncHandle() {
+    const info = (): GameSyncInfo => {
+      const s = this.getStatus();
+      return { state: s.state, pending: s.pending, unassigned: s.unassigned, lastSyncAt: s.lastSyncAt, lastError: s.lastError };
+    };
+    return {
+      gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, sdkVersion: SDK_VERSION,
+      status: info,
+      syncNow: async () => { if (!this.destroyed && this.state.connect) await this.syncNow(); return info(); },
+      onStatus: (cb: (s: GameSyncInfo) => void) => this.on("status", () => cb(info())),
+    };
   }
 
   /** OBSIGAMA came online / signed in / was switched back on: send what waited. */
