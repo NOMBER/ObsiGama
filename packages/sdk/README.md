@@ -22,7 +22,8 @@ else retryLater(runId);                           // same call again later; neve
 ```
 
 - `opId`: 1–48 characters `[A-Za-z0-9:_.-]`, unique for the player across games (prefix + run id). Event keys are
-  `<opId>#0`, `<opId>#1`, … (session, then stats, scores, achievements, each sorted), so with the split suffix of old
+  `<opId>#0`, `<opId>#1`, … (session, then stats, scores, achievements, each sorted; since 0.2.2 every item of the
+  call keeps its position even when it adds no event, e.g. an achievement already unlocked here), so with the split suffix of old
   servers (`.<n>`) a key stays within the server's 64 characters.
 - The id and a fingerprint of the result are written **in the same write** as the events. `saved: true` only after the
   disk confirmed that write. A repeat returns `duplicate: true`; if the first write failed, the repeat writes again and
@@ -41,6 +42,17 @@ else retryLater(runId);                           // same call again later; neve
 
 ## Changelog
 
+- **0.2.2** — audit fixes (Stage IV-A.5E). Protocol, state file and API unchanged; drop-in for 0.2.1.
+  - Keys `<opId>#n` no longer depend on the local state: every stat, score and achievement of the call keeps its
+    position even when it adds no event (already unlocked, refused by the manifest). 0.2.1 shifted the following keys,
+    so a repeat on a device that already had an achievement could reuse another event's key and lose that event on the
+    server. Operations already queued keep the keys they were stored with.
+  - Snapshots (full totals sent after the toggle is switched on, after a roll-up dropped scores, after `importTotals`)
+    no longer carry results that belong to another account or to none yet: every queued delta is subtracted (0.2.1
+    subtracted only the account's own and unassigned ones), and achievements and bests set since the oldest such queued
+    result, as well as non-additive stats and leaderboards it touches, are left out. They reach their owner with their
+    own events once the player assigns them.
+  - Achievements a server reports as unlocked are applied only while that account is still the one signed in.
 - **0.2.1** — reliable operations (Stage IV-A.4). Additive; games that do not pass `opId` behave as with 0.2.0.
   - `RunResult.opId` (deterministic keys, stable event order, operation stored in the same write as its events),
     `RunResult.at`, `RunResult.acct`; `accountForNewEvents()`, `getOp()`, `hasOp()`.
