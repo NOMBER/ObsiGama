@@ -44,7 +44,8 @@ grant execute on function public.profile_achievements(uuid, timestamptz, int) to
 ```
 
 - Keyset pagination by `unlocked_at` (ties: add `(game_id, ach_id)` to the cursor if needed).
-- Index already present: `user_achievements (user_id, unlocked_at desc)`? — verify; add one if missing.
+- Index: v7 has only the primary key (user_id, game_id, ach_id) and `(game_id, ach_id)`; the RPC (and today's client
+  query) would benefit from `create index on public.user_achievements (user_id, unlocked_at desc)` in that migration.
 - Hidden definitions: separately consider `revoke select` on `achievements.description` for hidden rows (a view or
   column policy), so the public table stops exposing them.
 - Client: `Backend.profileAchievements()`; `HubData` keeps the same cache keys; the current client path stays as the
