@@ -99,6 +99,7 @@ export const en = {
   "home.noRecent": "Games you start from ObsiGama appear here.",
   "home.lastPlayed": "Played {when}",
   "home.notPlayed": "Not played yet",
+  "home.noSessions": "Earlier progress imported · no sessions recorded yet",
   "home.favorites": "Favorites",
   "home.noFavorites": "Star a game in your library to pin it here.",
   "home.achievements": "Recent achievements",
@@ -458,6 +459,11 @@ export const en = {
   "profile.openGame": "Open game",
   "profile.lastPlayed": "last played {when}",
   "profile.notPlayed": "not played yet",
+  "profile.noSessions": "earlier progress imported, no sessions recorded yet",
+  "profile.achLoading": "Loading all achievements…",
+  "profile.achOnlyRecent": "Could not load the full list. Showing only the newest {n} (server limit).",
+  "profile.achLoadFailed": "Could not load the full list.",
+  "profile.achCapped": "Showing the newest {n} achievements.",
   "rev.noFriends": "None of your friends has reviewed this game yet.",
 } as const;
 

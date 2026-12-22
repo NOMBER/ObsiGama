@@ -574,3 +574,11 @@
 .og-hub.og-size-compact .og-avatar-lg { width: 64px; height: 64px; font-size: 22px; }
 .og-hub.og-size-compact .og-profile-head { padding: var(--og-space-4); }
 .og-friend-search > .og-search { flex: 0 0 auto; min-width: 0; }
+
+/* Stage IV-A.5: achievements in profiles (description, game, full list grouped by game) */
+.og-ach-row { align-items: flex-start; }
+.og-ach-row-text { display: flex; flex-direction: column; gap: 2px; }
+.og-ach-row-name { font-weight: var(--font-semibold, 600); overflow-wrap: anywhere; }
+.og-ach-row-desc, .og-ach-row-game { font-size: var(--og-fs-xs, 0.85em); overflow-wrap: anywhere; }
+.og-ach-all .og-ach-group { margin-top: var(--og-space-3); }
+.og-ach-group-title { margin: 0 0 var(--og-space-1); font-size: var(--og-fs-sm); overflow-wrap: anywhere; }

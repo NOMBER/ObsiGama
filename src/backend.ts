@@ -493,6 +493,31 @@ export class Backend {
     return (res.data ?? []) as AchievementDef[];
   }
 
+  /**
+   * Achievement definitions of several games in one request (public table, like gameAchievements). Used to show the
+   * description and game of achievements in a profile without one request per achievement.
+   */
+  async achievementDefsFor(gameIds: string[]): Promise<(AchievementDef & { game_id: string })[]> {
+    const ids = [...new Set(gameIds)].filter((id) => GAME_ID.test(id)).slice(0, 50);
+    if (!ids.length) return [];
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("achievements")
+      .select("game_id, ach_id, name, description, icon, hidden, sort_order").in("game_id", ids).limit(5000));
+    if (res.error) throw toError(res.error);
+    return (res.data ?? []) as (AchievementDef & { game_id: string })[];
+  }
+
+  /**
+   * All unlocked achievements of one player that the viewer may see (RLS "achievements visible" = can_view), newest
+   * first, at most 2000. get_profile (v7) returns only the newest 12; this is the full list for "Show all".
+   */
+  async userAchievements(userId: string): Promise<{ game_id: string; ach_id: string; unlocked_at: string }[]> {
+    if (!UUID.test(userId)) return [];
+    const res: { data: unknown; error: unknown } = await this.epoch.guard(this.sb().from("user_achievements")
+      .select("game_id, ach_id, unlocked_at").eq("user_id", userId).order("unlocked_at", { ascending: false }).limit(2000));
+    if (res.error) throw toError(res.error);
+    return (res.data ?? []) as { game_id: string; ach_id: string; unlocked_at: string }[];
+  }
+
   /** Human-readable stat names from the games' manifests (stat_defs.name, public), for up to 50 games. */
   async statNames(gameIds: string[]): Promise<{ game_id: string; stat_id: string; name: string }[]> {
     const ids = [...new Set(gameIds)].filter((id) => GAME_ID.test(id)).slice(0, 50);

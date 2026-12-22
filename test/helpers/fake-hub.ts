@@ -32,6 +32,9 @@ export interface Scenario {
   /** achievement lists and my unlocks per game id */
   achievements?: Record<string, AchievementDef[]>;
   myAchievements?: Record<string, { ach_id: string; unlocked_at: string }[]>;
+  /** all visible unlocked achievements per user id (what RLS would return to this viewer) */
+  userAchievements?: Record<string, { game_id: string; ach_id: string; unlocked_at: string }[]>;
+  userAchievementsError?: string;
   /** the server lists "levels" (draft migration v8); xp per user id */
   levels?: Record<string, number> | null;
   reviewsPublic?: boolean;
@@ -118,6 +121,11 @@ export function makeFakePlugin(sc: Scenario) {
     statNames: (ids: string[]) => call("statNames", () => Object.entries(sc.statNames ?? {}).filter(([g]) => ids.includes(g)).flatMap(([g, m]) => Object.entries(m).map(([stat_id, name]) => ({ game_id: g, stat_id, name })))),
     gameAchievements: (id: string) => call("ach:" + id, () => sc.achievements?.[id] ?? []),
     myGameAchievements: (id: string) => call("myAch:" + id, () => sc.myAchievements?.[id] ?? []),
+    achievementDefsFor: (ids: string[]) => call("achDefs:" + [...ids].sort().join(","), () => ids.flatMap((g) => (sc.achievements?.[g] ?? []).map((a) => ({ ...a, game_id: g })))),
+    userAchievements: (uid: string) => call("userAch:" + uid, () => {
+      if (sc.userAchievementsError) throw new Error(sc.userAchievementsError);
+      return (sc.userAchievements?.[uid] ?? []).slice().sort((a, b) => (a.unlocked_at < b.unlocked_at ? 1 : -1));
+    }),
     levels: (ids: string[]) => sc.levels ? call("levels", () => ids.filter((i) => sc.levels![i] !== undefined).map((i) => ({ id: i, xp: sc.levels![i], level: 0 }))) : Promise.resolve(null),
     addToLibrary: (id: string) => call("addToLibrary:" + id, () => undefined),
     signOut: async () => { calls.push("signOut"); user = null; epoch.bump(); backend.emit(); },

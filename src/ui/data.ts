@@ -25,7 +25,7 @@ export type ReviewPages = { gameId: string; pages: (GameReviews & { next: Review
 export type BackendLike = Pick<Backend,
   "status" | "serverInfo" | "catalog" | "libraryIds" | "profile" | "friends" | "gameReviewsPage"
   | "gameAchievements" | "myGameAchievements" | "levels" | "supports" | "reviewsPublic" | "gameLeaderboards" | "leaderboard"
-  | "reviewsList" | "feed" | "gameNews" | "statNames">;
+  | "reviewsList" | "feed" | "gameNews" | "statNames" | "achievementDefsFor" | "userAchievements">;
 
 export interface GameAchievements {
   defs: AchievementDef[];
@@ -162,6 +162,26 @@ export class HubData {
       st.signedIn ? this.cache.get("my-ach:" + gameId, () => this.backend.myGameAchievements(gameId)) : Promise.resolve([]),
     ]);
     return { defs, mine: new Map(mine.map((r) => [r.ach_id, r.unlocked_at])) };
+  }
+
+  /**
+   * Achievement definitions of these games, keyed "gameId/achId" (one request per set of games, cached 10 min). Labels
+   * only: on failure the map is empty and no description is shown (never invented).
+   */
+  async achievementDefs(gameIds: string[]): Promise<Map<string, AchievementDef & { game_id: string }>> {
+    const out = new Map<string, AchievementDef & { game_id: string }>();
+    const ids = [...new Set(gameIds)].sort();
+    if (!ids.length) return out;
+    let rows: (AchievementDef & { game_id: string })[] = [];
+    try { rows = await this.cache.get("achdefs:" + ids.join(","), () => this.backend.achievementDefsFor(ids), CATALOG_MS); }
+    catch (e) { if (isStale(e)) throw e; return out; }
+    for (const r of rows) out.set(r.game_id + "/" + r.ach_id, r);
+    return out;
+  }
+
+  /** All achievements of a player the viewer may see (cached 60 s per player). */
+  userAchievements(userId: string): Promise<{ game_id: string; ach_id: string; unlocked_at: string }[]> {
+    return this.cache.get("uach:" + userId, () => this.backend.userAchievements(userId));
   }
 
   /** Stat names of these games from their manifests (cached 10 min). Labels only: on failure the raw keys are used. */

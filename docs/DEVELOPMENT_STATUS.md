@@ -47,7 +47,7 @@ Everything below was checked with automated tests, headless tools and local Post
 The chain is linear (each branch contains the previous one). A local simulation of merging #1 → #2 → #3 → #4 into
 `main` (scratch worktree, not pushed) had no conflicts and ended identical to the PR #4 head. Future merge order:
 #1, then #2, then #3, then #4 (or merge only #4 after review, since it contains all earlier work; the owner's call).
-Plugin versions: main 1.1.0, #1 1.2.0, #2–#4 2.0.0. SDK: main 0.1.1, #1–#4 0.2.1 (draft, not published). `main` has no branch protection.
+Plugin versions: main 1.1.0, #1 1.2.0, #2–#4 2.0.0. SDK: main 0.1.1, #1–#4 0.2.2 (draft, not published). `main` has no branch protection.
 
 ### GitGuardian
 

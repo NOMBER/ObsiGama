@@ -1,7 +1,8 @@
 // Profiles (mine and other players'): header, friend buttons, counters, badges, games, achievements, friends,
 // activity, and for my own profile the edit form (nickname, display name, bio, avatar, privacy, review visibility).
 // One get_profile request (cached 60 s); privacy is enforced by the server (restricted profiles show only the head).
-import type { Profile, ProfileGame, ReviewItem } from "../../backend";
+import type { AchievementDef, Profile, ProfileGame, ReviewItem } from "../../backend";
+import { playState } from "../play-state";
 import { renderStats, statEntries } from "../stat-view";
 import { PLATFORM_NAME } from "../../brand";
 import { t, tn } from "../../i18n";
@@ -72,23 +73,8 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     for (const g of p.games) gameCard(list, ctx, g, names.get(g.game_id));
   }
 
-  if (p.recent_achievements?.length) {
-    const s = section(el, t("profile.recentAchievements"));
-    const item = (list: HTMLElement, a: (typeof p.recent_achievements)[number]) => {
-      const r = list.createDiv({ cls: "og-feed-item", attr: { role: "listitem" } });
-      r.createSpan({ cls: "og-feed-icon", text: a.icon ?? "🏆", attr: { "aria-hidden": "true" } });
-      r.createSpan({ cls: "og-feed-text", text: a.name });
-      r.createSpan({ cls: "og-muted og-feed-when", text: fromNow(a.unlocked_at) });
-    };
-    const first = s.createDiv({ cls: "og-feed", attr: { role: "list" } });
-    for (const a of p.recent_achievements.slice(0, ACH_SHOWN)) item(first, a);
-    if (p.recent_achievements.length > ACH_SHOWN) {
-      const more = s.createEl("details", { cls: "og-more-list" });
-      more.createEl("summary", { text: t("profile.allAchievements", { n: p.recent_achievements.length }) });
-      const rest = more.createDiv({ cls: "og-feed", attr: { role: "list" } });
-      for (const a of p.recent_achievements.slice(ACH_SHOWN)) item(rest, a);
-    }
-  }
+  if (p.recent_achievements?.length) await renderAchievements(el, ctx, p);
+  if (!ctx.alive()) return;
 
   await renderUserReviews(el, ctx, p, false);
   if (!ctx.alive()) return;
@@ -121,6 +107,90 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
 }
 
 const ACH_SHOWN = 6;
+/** get_profile (migration v7) returns at most this many recent achievements */
+const SERVER_RECENT = 12;
+type AchRow = { game_id: string; ach_id: string; name?: string; icon?: string | null; unlocked_at: string };
+type DefMap = Map<string, AchievementDef & { game_id: string }>;
+
+/**
+ * "Recent achievements" (Stage IV-A.5 A1/A2): each one with its description and game. Descriptions come from the
+ * public definitions (one cached request for all games of the list), never invented; a hidden achievement keeps its
+ * description private on other players' profiles. "Show all" opens every achievement the viewer may see, grouped by
+ * game (one request, RLS decides); if that fails, the list says honestly that only the newest 12 are shown.
+ */
+async function renderAchievements(el: HTMLElement, ctx: HubCtx, p: Profile): Promise<void> {
+  const recent = p.recent_achievements ?? [];
+  const self = p.relation === "self";
+  const gameName = await gameNames(ctx, p);
+  const defs = await ctx.data.achievementDefs(recent.map((a) => a.game_id));
+  if (!ctx.alive()) return;
+  const s = section(el, t("profile.recentAchievements"));
+  const first = s.createDiv({ cls: "og-feed og-ach-feed", attr: { role: "list" } });
+  for (const a of recent.slice(0, ACH_SHOWN)) achItem(first, a, defs, gameName, self, ctx);
+  const total = Math.max(p.counts?.achievements ?? 0, recent.length);
+  if (total <= ACH_SHOWN) return;
+  const more = s.createEl("details", { cls: "og-more-list" });
+  more.createEl("summary", { text: t("profile.allAchievements", { n: total }) });
+  const body = more.createDiv({ cls: "og-ach-all" });
+  let loaded = false;
+  const load = async () => {
+    if (loaded) return;
+    loaded = true;
+    body.empty();
+    const wait = body.createDiv({ cls: "og-muted og-pad", text: t("profile.achLoading") });
+    let rows: AchRow[] | null = null;
+    try { rows = await ctx.data.userAchievements(p.id); } catch (e) { if (isStale(e)) return; rows = null; }
+    if (!ctx.alive()) return;
+    wait.remove();
+    if (!rows || !rows.length) {
+      // fallback: what get_profile gave us, said honestly
+      body.createDiv({ cls: "og-muted og-pad", text: recent.length >= SERVER_RECENT ? t("profile.achOnlyRecent", { n: recent.length }) : t("profile.achLoadFailed") });
+      const list = body.createDiv({ cls: "og-feed og-ach-feed", attr: { role: "list" } });
+      for (const a of recent.slice(ACH_SHOWN)) achItem(list, a, defs, gameName, self, ctx);
+      return;
+    }
+    const allDefs = await ctx.data.achievementDefs(rows.map((r) => r.game_id));
+    if (!ctx.alive()) return;
+    const groups = new Map<string, AchRow[]>();
+    for (const r of rows) { const g = groups.get(r.game_id); if (g) g.push(r); else groups.set(r.game_id, [r]); }
+    if (rows.length >= 2000) body.createDiv({ cls: "og-muted og-pad", text: t("profile.achCapped", { n: rows.length }) });
+    for (const [gid, list] of groups) {
+      const pg = p.games?.find((g) => g.game_id === gid);
+      const grp = body.createDiv({ cls: "og-ach-group" });
+      const h = grp.createEl("h4", { cls: "og-ach-group-title", text: gameName(gid) });
+      h.createSpan({ cls: "og-muted", text: " " + (pg?.achievements_total ? `${list.length}/${pg.achievements_total}` : String(list.length)) });
+      const ul = grp.createDiv({ cls: "og-feed og-ach-feed", attr: { role: "list" } });
+      for (const r of list) achItem(ul, r, allDefs, null, self, ctx);
+    }
+  };
+  more.addEventListener("toggle", () => { if (more.open) void load(); });
+}
+
+async function gameNames(ctx: HubCtx, p: Profile): Promise<(id: string) => string> {
+  const m = new Map<string, string>();
+  for (const g of p.games ?? []) m.set(g.game_id, g.name);
+  try { const cat = await ctx.data.catalogOrOffline(); for (const g of cat.games) if (!m.has(g.id)) m.set(g.id, g.name); }
+  catch (e) { if (isStale(e)) throw e; }
+  return (id) => m.get(id) ?? id;
+}
+
+function achItem(list: HTMLElement, a: AchRow, defs: DefMap, gameName: ((id: string) => string) | null, self: boolean, ctx: HubCtx): void {
+  const d = defs.get(a.game_id + "/" + a.ach_id);
+  const name = a.name ?? d?.name ?? a.ach_id;
+  const icon = a.icon !== undefined ? a.icon : d?.icon ?? null;
+  const r = list.createDiv({ cls: "og-feed-item og-ach-row", attr: { role: "listitem" } });
+  const ic = r.createSpan({ cls: "og-feed-icon", attr: { "aria-hidden": "true" } });
+  const img = icon && /^https:\/\//.test(icon) ? ctx.image(icon) : null;
+  if (img) ic.createEl("img", { attr: { src: img, alt: "", loading: "lazy" } });
+  else ic.setText(icon && icon.length <= 4 ? icon : "🏆");
+  const txt = r.createDiv({ cls: "og-feed-text og-ach-row-text" });
+  txt.createDiv({ cls: "og-ach-row-name", text: name, attr: { title: name } });
+  // a hidden achievement unlocked by someone else: its name is public (get_profile), its description stays private
+  const desc = d && d.description && (!d.hidden || self) ? d.description : null;
+  if (desc) txt.createDiv({ cls: "og-muted og-ach-row-desc", text: desc });
+  if (gameName) txt.createDiv({ cls: "og-muted og-ach-row-game", text: gameName(a.game_id) });
+  r.createSpan({ cls: "og-muted og-feed-when", text: fromNow(a.unlocked_at), attr: { title: fmtDate(a.unlocked_at) } });
+}
 
 const reviewsUi = new Map<string, { stamp: number; rows: ReviewItem[]; more: boolean }>();
 const REVIEWS_PAGE = 10;
@@ -192,7 +262,8 @@ function gameCard(list: HTMLElement, ctx: HubCtx, g: ProfileGame, names: Map<str
   gameArt(head, { id: g.game_id, name: g.name, icon_url: g.icon_url }, "og-pgame-art", ctx.image);
   const info = head.createDiv({ cls: "og-pgame-info" });
   info.createEl("h3", { cls: "og-pgame-name", text: g.name, attr: { title: g.name } });
-  const meta = [tn("lib.runs", g.runs), fmtDuration(g.playtime_ms), g.last_played_at ? t("profile.lastPlayed", { when: fromNow(g.last_played_at) }) : t("profile.notPlayed")];
+  const meta = [tn("lib.runs", g.runs), fmtDuration(g.playtime_ms), g.last_played_at ? t("profile.lastPlayed", { when: fromNow(g.last_played_at) })
+    : playState({ runs: g.runs, achievements: g.achievements, playtimeMs: g.playtime_ms, stats: g.stats, best: g.best }) === "history" ? t("profile.noSessions") : t("profile.notPlayed")];
   info.createDiv({ cls: "og-muted og-pgame-meta", text: meta.join(" · ") });
   button(head, {
     text: t("profile.openGame"), cls: "og-btn-sm og-pgame-open", icon: "arrow-right",

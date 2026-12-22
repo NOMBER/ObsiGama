@@ -94,6 +94,7 @@ export const ru: Record<MessageKey, string> = {
   "home.noRecent": "Здесь появятся игры, запущенные из ObsiGama.",
   "home.lastPlayed": "Запуск: {when}",
   "home.notPlayed": "Ещё не запускалась",
+  "home.noSessions": "Прогресс перенесён · сессий ещё не было",
   "home.favorites": "Избранное",
   "home.noFavorites": "Отметьте игру звёздочкой в библиотеке, чтобы закрепить её здесь.",
   "home.achievements": "Последние достижения",
@@ -445,5 +446,10 @@ export const ru: Record<MessageKey, string> = {
   "profile.openGame": "Открыть игру",
   "profile.lastPlayed": "последний запуск {when}",
   "profile.notPlayed": "ещё не запускалась",
+  "profile.noSessions": "прогресс перенесён, сессий ещё не было",
+  "profile.achLoading": "Загружаю все достижения…",
+  "profile.achOnlyRecent": "Полный список не загрузился. Показаны только последние {n} (ограничение сервера).",
+  "profile.achLoadFailed": "Полный список не загрузился.",
+  "profile.achCapped": "Показаны последние {n} достижений.",
   "rev.noFriends": "Никто из друзей пока не писал рецензию на эту игру.",
 };

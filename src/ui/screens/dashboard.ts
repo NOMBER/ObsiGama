@@ -9,6 +9,7 @@ import { dashboardModel, type LibraryItem } from "../library-model";
 import { loadLibrary } from "../library-data";
 import { gameTile, primaryAction } from "../game-tile";
 import { renderLatestNews } from "./news";
+import { playState } from "../play-state";
 
 export function greetingKey(hour: number): "home.morning" | "home.afternoon" | "home.evening" | "home.night" {
   if (hour >= 5 && hour < 12) return "home.morning";
@@ -25,7 +26,8 @@ function quickCard(parent: HTMLElement, ctx: HubCtx, item: LibraryItem): void {
   name.addEventListener("click", () => ctx.go({ section: "game", gameId: item.id, gameTab: "about" }));
   info.createDiv({
     cls: "og-muted",
-    text: item.lastPlayedAt ? t("home.lastPlayed", { when: fromNow(new Date(item.lastPlayedAt).toISOString()) }) : t("home.notPlayed"),
+    text: item.lastPlayedAt ? t("home.lastPlayed", { when: fromNow(new Date(item.lastPlayedAt).toISOString()) })
+      : playState({ runs: item.runs, achievements: item.achievements, playtimeMs: item.playtimeMs, stats: item.local?.stats ?? null }) === "history" ? t("home.noSessions") : t("home.notPlayed"),
   });
   primaryAction(card, ctx, item.game, item.status, true);
 }
