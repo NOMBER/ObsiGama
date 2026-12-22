@@ -189,3 +189,24 @@ describe("migration from 0.2.2 state", () => {
     expect(c.getStatus().importable).toBeGreaterThan(0); // the player can still import it explicitly
   });
 });
+
+describe("game-sync handle (Library 'Sync now')", () => {
+  it("registers a narrow handle; its syncNow is the game's own sync; unregistered on destroy", async () => {
+    const srv = server(); const h = hub(srv, true);
+    let handle: any = null; let offCalls = 0;
+    (h.api as any).registerGameSync = (x: any) => { handle = x; return () => { offCalls++; handle = null; }; };
+    const c = await mk(h);
+    expect(handle).toMatchObject({ gameId: G.gameId, pluginId: G.pluginId, sdkVersion: "0.2.3" });
+    expect(Object.keys(handle).sort()).toEqual(["gameId", "onStatus", "pluginId", "sdkVersion", "status", "syncNow"]);
+    expect(handle.status().state).toBe("off");
+    expect((await handle.syncNow()).state).toBe("off"); // sync off: nothing is sent, no false success
+    await c.setConnect(true); h.status.enabled = false; await play(c, 3); h.status.enabled = true;
+    const seen: string[] = []; handle.onStatus((s: any) => seen.push(s.state));
+    expect(handle.status().state).toBe("pending");
+    expect((await handle.syncNow()).state).toBe("synced");
+    expect(srv.get("a").stats.kills).toBe(3);
+    expect(seen).toContain("synced");
+    c.destroy();
+    expect(offCalls).toBe(1);
+  });
+});

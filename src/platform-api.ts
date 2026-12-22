@@ -1,7 +1,7 @@
 // The in-process API game plugins use (through @obsigama/sdk). OBSIGAMA holds the session; games never see keys.
 import { App, Modal, Setting } from "obsidian";
 import {
-  FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, PROTOCOL_VERSION, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
+  FEATURE_BATCHED_EVENTS, FEATURE_GAME_SYNC, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, PROTOCOL_VERSION, type GameSyncHandle, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
   type SubmitRequest, type SubmitResponse,
 } from "@obsigama/sdk";
 import { PLATFORM_NAME } from "./brand";
@@ -15,6 +15,8 @@ export class SPlatformAPI implements PlatformAPI {
   readonly platformName = PLATFORM_NAME;
   private subs = new Set<(s: PlatformStatus) => void>();
   private pendingLinks = new Map<string, Promise<LinkResponse>>();
+  /** feature game-sync: SDK clients of the games running now, by plugin id (the Library's "Sync now") */
+  readonly gameSync = new GameSyncRegistry();
 
   constructor(private plugin: SPlugin) {
     plugin.backend.onChange(() => this.notify());
@@ -25,7 +27,7 @@ export class SPlatformAPI implements PlatformAPI {
    * (migration 7); until then games send one event per run, which every server counts.
    */
   get features(): readonly string[] {
-    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES] : [FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES];
+    return this.plugin.backend.supportsBatchedEvents() ? [FEATURE_BATCHED_EVENTS, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, FEATURE_GAME_SYNC] : [FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, FEATURE_GAME_SYNC];
   }
 
   getStatus(): PlatformStatus {
@@ -44,6 +46,10 @@ export class SPlatformAPI implements PlatformAPI {
   notify(): void {
     const st = this.getStatus();
     for (const cb of this.subs) { try { cb(st); } catch (e) { console.error("[OBSIGAMA] status listener", e); } }
+  }
+
+  registerGameSync(handle: GameSyncHandle): () => void {
+    return this.gameSync.register(handle);
   }
 
   isLinked(gameId: string): boolean {
@@ -171,6 +177,34 @@ export function submitAccountMatches(expected: string, currentKey: string | null
 }
 
 /** Results the game says belong to no account yet (SDK 0.2.0+), sanitised. */
+/** Handles registered by games' SDK clients (feature game-sync). Keyed by the plugin id Obsidian reports. */
+export class GameSyncRegistry {
+  private byPlugin = new Map<string, GameSyncHandle>();
+  private subs = new Set<() => void>();
+  register(h: GameSyncHandle): () => void {
+    if (!h || typeof h.pluginId !== "string" || typeof h.syncNow !== "function" || typeof h.status !== "function") return () => {};
+    this.byPlugin.set(h.pluginId, h);
+    let off: (() => void) | null = null;
+    try { off = typeof h.onStatus === "function" ? h.onStatus(() => this.changed()) : null; } catch { off = null; }
+    this.changed();
+    return () => {
+      if (this.byPlugin.get(h.pluginId) === h) this.byPlugin.delete(h.pluginId);
+      try { off?.(); } catch { /* ignore */ }
+      this.changed();
+    };
+  }
+  get(pluginId: string): GameSyncHandle | null {
+    return this.byPlugin.get(pluginId) ?? null;
+  }
+  onChange(cb: () => void): () => void {
+    this.subs.add(cb);
+    return () => this.subs.delete(cb);
+  }
+  private changed(): void {
+    for (const cb of this.subs) { try { cb(); } catch (e) { console.error("[OBSIGAMA] game sync listener", e); } }
+  }
+}
+
 export function unassignedCount(req: Pick<LinkRequest, "unassigned">): number {
   const n = req.unassigned;
   return typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;

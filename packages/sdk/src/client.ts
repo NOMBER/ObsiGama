@@ -5,7 +5,7 @@
 import type { GameManifest, StatDef } from "./manifest";
 import { findBoard, findStat, validateManifest } from "./manifest";
 import {
-  FEATURE_BATCHED_EVENTS, FEATURE_LINK_CHOICES, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
+  FEATURE_BATCHED_EVENTS, FEATURE_LINK_CHOICES, type GameSyncInfo, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
   type AwardedBadge, type EventResult, type PlatformAPI, type PlatformStatus, type StatValue, type SyncEvent,
 } from "./protocol";
 import {
@@ -750,7 +750,9 @@ export class SClient {
       this.unsubPlatform = null;
       this.boundApi = api;
       if (api) {
-        this.unsubPlatform = safe(() => api.onStatusChange(() => this.onPlatformChange())) ?? null;
+        const offStatus = safe(() => api.onStatusChange(() => this.onPlatformChange())) ?? null;
+        const offGame = typeof api.registerGameSync === "function" ? safe(() => api.registerGameSync!(this.syncHandle())) ?? null : null;
+        this.unsubPlatform = () => { try { offStatus?.(); } catch { /* ignore */ } try { offGame?.(); } catch { /* ignore */ } };
         this.onPlatformChange();
       }
     };
@@ -763,6 +765,20 @@ export class SClient {
       ws?.onLayoutReady?.(attach);
     } catch { /* not in Obsidian (tests) */ }
     attach();
+  }
+
+  /** SDK 0.2.3: the narrow handle the hub's Library uses for this game's "Sync now" (feature `game-sync`). */
+  private syncHandle() {
+    const info = (): GameSyncInfo => {
+      const s = this.getStatus();
+      return { state: s.state, pending: s.pending, unassigned: s.unassigned, lastSyncAt: s.lastSyncAt, lastError: s.lastError };
+    };
+    return {
+      gameId: this.manifest.gameId, pluginId: this.manifest.pluginId, sdkVersion: SDK_VERSION,
+      status: info,
+      syncNow: async () => { if (!this.destroyed && this.state.connect) await this.syncNow(); return info(); },
+      onStatus: (cb: (s: GameSyncInfo) => void) => this.on("status", () => cb(info())),
+    };
   }
 
   /** OBSIGAMA came online / signed in / was switched back on: send what waited. */

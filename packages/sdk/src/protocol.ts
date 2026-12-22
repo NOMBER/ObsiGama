@@ -197,4 +197,32 @@ export interface PlatformAPI {
   submit(req: SubmitRequest): Promise<SubmitResponse>;
   /** Opens the OBSIGAMA hub view (sign-in / profile). */
   openHub(): void;
+  /**
+   * SDK 0.2.3 / feature `game-sync`: a game's SDK client registers a narrow handle so the hub's Library can show this
+   * game's real sync state and run its own "Sync now". Returns the unregister function. The handle gives the hub no
+   * access to the game's data, only these calls.
+   */
+  registerGameSync?(handle: GameSyncHandle): () => void;
+}
+
+export const FEATURE_GAME_SYNC = "game-sync";
+
+/** What the hub may know about one game's sync (no data, no queue contents). */
+export interface GameSyncInfo {
+  /** SyncState of the game's SDK client: off, needs-link, syncing, synced, pending, error, signed-out, ... */
+  state: string;
+  pending: number;
+  unassigned: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface GameSyncHandle {
+  gameId: string;
+  pluginId: string;
+  sdkVersion: string;
+  status(): GameSyncInfo;
+  /** Same as the game's own "Sync now" (may show the consent dialog). Resolves with the state after it. */
+  syncNow(): Promise<GameSyncInfo>;
+  onStatus(cb: (s: GameSyncInfo) => void): () => void;
 }
