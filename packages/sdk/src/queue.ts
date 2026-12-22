@@ -202,11 +202,11 @@ export function relieve(q: SyncEvent[], rules: QueueRules, now: number, max = MA
 }
 
 /** Sum of the queued sum/count deltas per stat that will go to `acct` (unassigned ones included). */
-export function pendingDeltas(q: SyncEvent[], acct: string | null, cap: (id: string) => number | false = () => false): Record<string, number> {
+export function pendingDeltas(q: SyncEvent[], acct: string | null, cap: (id: string) => number | false = () => false, allAccounts = false): Record<string, number> {
   const out: Record<string, number> = {};
   for (const e of q) {
     if (e.type !== "stat" || typeof e.payload.value !== "number") continue;
-    if ((e.acct ?? null) !== null && e.acct !== acct) continue;
+    if (!allAccounts && (e.acct ?? null) !== null && e.acct !== acct) continue;
     let v = e.payload.value;
     if (e.mode === "split" && e.total) {
       // acknowledged parts are applied on the server already: parts 0..part-1 carried `cap` each
