@@ -231,9 +231,11 @@ describe("account isolation", () => {
     await c.syncNow();
     expect(h.api.requestLink).toHaveBeenLastCalledWith(expect.objectContaining({ importLocal: true, unassigned: un }));
     await vi.waitFor(() => expect(c.getStatus().pending).toBe(0));
-    // u2 gets the run the player allowed for it + the confirmed import of local totals (snapshot); u1's run stays u1's
+    // u2 gets the run the player allowed for it + the confirmed import of local totals (snapshot); u1's run stays u1's.
+    // SDK 0.2.2: u1's run, still queued for u1, is not part of u2's import (0.2.1 put its 2 kills into u2's snapshot too,
+    // so they counted for both accounts)
     expect(srv.get("u2").runs).toBe(1);
-    expect(srv.get("u2").stats.kills).toBe(5);
+    expect(srv.get("u2").stats.kills).toBe(3);
     // back to u1 (consent again, because this device was last linked to u2): u1's parked run goes to u1
     Object.assign(h.status, { userId: "u1", username: "neo", accountKey: "srv:u1" });
     expect(c.getStatus().state).toBe("needs-link");

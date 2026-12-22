@@ -160,18 +160,35 @@ export function mergeAchievementMaps(a: Record<string, number>, b: Record<string
  * snapshot carries only progress that no queued event will send (played before the SDK, before 0.2.0, or imported):
  * max(server, local - pending) + pending never counts a delta twice and never loses one.
  */
-export function snapshotPayload(s: LocalState, m?: GameManifest, pending: Record<string, number> = {}): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+/**
+ * Values the snapshot must leave out because they may come from results that belong to another account or to no
+ * account yet (SDK 0.2.2): queued events not owned by the snapshot's account.
+ * - `since`: client time of the oldest such event; achievements unlocked and personal bests set at or after it are
+ *   left out (they reach their own account with those events, or with a later snapshot once nothing foreign waits);
+ * - `stats` / `boards`: non-additive stats and leaderboards those events touch are left out.
+ * Additive stats need no exclusion: every queued delta is subtracted (see pendingDeltas(…, null, …, true)).
+ */
+export interface SnapshotExclusions { since: number | null; stats: Set<string>; boards: Set<string> }
+
+export function snapshotPayload(s: LocalState, m?: GameManifest, pending: Record<string, number> = {}, ex?: SnapshotExclusions): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+  const since = ex?.since ?? null;
   const best: Record<string, number> = {};
-  for (const [k, v] of Object.entries(s.best)) best[k] = v.value;
+  for (const [k, v] of Object.entries(s.best)) {
+    if (ex && (ex.boards.has(k) || (since != null && v.at >= since))) continue;
+    best[k] = v.value;
+  }
   const stats: Record<string, StatValue> = {};
   const statAt: Record<string, number> = {};
   for (const [k, v] of Object.entries(s.stats)) {
     const def = m ? findStat(m, k) : undefined;
     if (def && (def.agg === "sum" || def.agg === "count") && finite(v)) stats[k] = Math.max(0, v - (pending[k] ?? 0));
+    else if (ex?.stats.has(k)) continue;
     else stats[k] = v;
     if (s.statAt[k] != null) statAt[k] = s.statAt[k];
   }
+  const achievements: Record<string, number> = {};
+  for (const [k, t] of Object.entries(s.achievements)) if (since == null || t < since) achievements[k] = t;
   return Object.keys(statAt).length
-    ? { stats, achievements: { ...s.achievements }, best, statAt }
-    : { stats, achievements: { ...s.achievements }, best };
+    ? { stats, achievements, best, statAt }
+    : { stats, achievements, best };
 }

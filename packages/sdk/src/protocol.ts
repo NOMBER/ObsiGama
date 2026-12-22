@@ -13,7 +13,7 @@ export const PLATFORM_UNLOAD_EVENT = "obsigama:unload";
 /** Bump only on breaking changes of PlatformAPI. Additions (optional fields, features) keep version 1. */
 export const PROTOCOL_VERSION = 1;
 /** Version of this SDK, sent with every batch so the hub can tell old and new games apart. */
-export const SDK_VERSION = "0.2.1";
+export const SDK_VERSION = "0.2.2";
 /**
  * Optional capabilities a hub may list in `PlatformAPI.features`.
  * - `batched-events`: the server accepts `sessions` roll-ups and `stat` events with `n` (several runs in one event).

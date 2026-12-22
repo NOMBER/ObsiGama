@@ -2,6 +2,16 @@
 
 Updated after every stage. Newest first.
 
+## SDK 0.2.2 — audit fixes (Stage IV-A.5E, on `stage-1-reliability-security`, merged into #2–#4)
+
+Draft, **not published, no tag, no release**; production stays on migration 7.
+
+- Keys `<opId>#n` are positional (independent of already unlocked achievements / refused stats).
+- Snapshots leave out results queued for another account or unassigned (deltas subtracted, achievements / bests /
+  non-additive stats since the oldest foreign result left out); server-reported unlocks only for the account still signed in.
+- Tests: `packages/sdk/test/audit-022.test.ts` (5, each failed on 0.2.1); `stage1-sync.test.ts` corrected: an account's
+  consented import no longer contains another account's still-queued run (0.2.1 counted it for both).
+
 ## SDK 0.2.1 — reliable operations (Stage IV-A.4, on `stage-1-reliability-security`, merged into #2–#4)
 
 Draft, **not published, no tag, no release**; production stays on migration 7, no server change.
