@@ -8,3 +8,4 @@ supabase/.temp/
 supabase/.branches/
 packages/sdk/dist/
 coverage/
+scripts/e2e-iv-a5/build/
