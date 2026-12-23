@@ -71,5 +71,20 @@ run "${DB}_upgrade" supabase/drafts/20261208100000_v8_levels_rollback.sql >/dev/
 info "${DB}_upgrade" | grep -q '^7 ' || { echo "rolling back v9 and v8 did not restore schema 7"; exit 1; }
 echo "v9 draft on v7 alone: tests, rollback, order with v8 ok"
 
+echo "== DRAFT grants hardening on a fresh v7 (${DB}_grants): not a migration, never applied to production"
+G=${DB}_grants
+psql -v ON_ERROR_STOP=1 -q -d postgres -c "drop database if exists $G" -c "create database $G"
+run "$G" supabase/tests/stub_supabase.sql
+for f in supabase/migrations/*.sql; do run "$G" "$f" >/dev/null; done
+run "$G" supabase/tests/smoke.sql >/dev/null
+run "$G" supabase/drafts/20261223100000_grants_hardening.sql >/dev/null
+run "$G" supabase/tests/grants_hardening_draft.sql
+run "$G" supabase/tests/stage1.sql >/dev/null
+run "$G" supabase/tests/security_audit.sql >/dev/null
+run "$G" supabase/drafts/20261223100000_grants_hardening_rollback.sql >/dev/null
+psql -v ON_ERROR_STOP=1 -q -At -d "$G" -c "select has_function_privilege('authenticated', 'public.on_badge_notify()', 'execute')" | grep -qx t || { echo "grants rollback did not restore EXECUTE"; exit 1; }
+run "$G" supabase/drafts/20261223100000_grants_hardening.sql >/dev/null   # re-apply after rollback
+echo "grants draft: tests, unchanged behaviour (stage1 + audit), rollback and re-apply ok"
+
 echo "== rollback of migration 7 (${DB}_upgrade)"
 run "${DB}_upgrade" supabase/tests/stage1_rollback.sql

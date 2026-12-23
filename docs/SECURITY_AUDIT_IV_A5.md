@@ -40,3 +40,15 @@ None found. No secret in code or history found by the review; GitGuardian green 
 
 RLS on every table; internal `_apply_*`, `apply_manifest`, `award_badges` revoked from clients; `ingest_batch_v2` uses
 `auth.uid()`; external URLs `https://` only; `repo_url` checked by a DB regex; plugin id `obsigama` unchanged.
+
+## Stage IV-A.6 follow-up
+
+- **Account integrity (P0, fixed):** SDK 0.2.2 sent the device-wide totals to every newly allowed account (A's
+  runs, stats, bests and achievements appeared in B on a shared device; reproduced on Postgres v7 with both games).
+  SDK 0.2.3 keeps per-account progress; import is a separate explicit choice. See `INTEGRATION.md`.
+- **Grants (draft only):** `supabase/drafts/20261223100000_grants_hardening.sql` + rollback + `supabase/tests/grants_hardening_draft.sql`
+  (run by `scripts/test-sql.sh` on scratch databases). Not in `supabase/migrations`, not applied to production.
+- **Dev dependencies:** cross-spawn 7.1.2, minimatch 11.0.22 (lockfile only). Left: minimatch 9.0.9 inside
+  eslint-plugin-n and jsdom/parse5 (test only) — their fixes are major upgrades of lint/test tooling.
+- **Token storage:** `docs/TOKEN_STORAGE.md`.
+- **HELLVAULT export:** CSV formula neutralisation, no overwrite, folder checks (HELLVAULT CHANGELOG).
