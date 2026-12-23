@@ -36,7 +36,8 @@ async function bootHv(v, plat, data) { const g = await hv.HellvaultObsigama.init
 async function bootMog(v, plat) { return mog.initObsigama(pluginFor(v, "good-old-games", plat)); }
 function profileGame(server, viewer, name, gid) { const p = server.profile(viewer, name); return (p.games || []).find((g) => g.game_id === gid) || null; }
 const who = (plat, u) => { plat.st.userId = u; plat.st.username = u === USERS.A ? "Alice" : u === USERS.B ? "Bobby" : null; plat.st.accountKey = u ? key(u) : null; plat.st.signedIn = !!u; plat.changed(); };
-function fresh() { resetDb(DB); const server = makeServer(DB); const plat = fakePlatform(server, { status: { userId: USERS.A, username: "Alice", accountKey: key(USERS.A) } }); return { server, plat }; }
+const IMPORT_HUB = { features: ["batched-events", "link-choices"], choose: (req) => ({ importLocal: req.intent === "import", assignUnassigned: false }) };
+function fresh(extra = {}) { resetDb(DB); const server = makeServer(DB); const plat = fakePlatform(server, { ...extra, status: { userId: USERS.A, username: "Alice", accountKey: key(USERS.A) } }); return { server, plat }; }
 async function hvRun(g, d, id, sec = 60, kills = 5) { g.viewRun("arena", null, false, id); g.recordActiveTime(sec); d.progress.stats.kills = (d.progress.stats.kills || 0) + kills; return g.endRun(d, "arena", { kills, time: sec, completedWave: 1, runId: id }); }
 const sessionsOf = (u, gid) => Number(sql(DB, `select count(*) from public.play_sessions where user_id='${u}' and game_id='${gid}'`) || 0);
 
@@ -58,21 +59,24 @@ await scenario(1, "Новый пользователь", "Отсутствует
 });
 
 await scenario(2, "Импорт старого сохранения", "Существующие данные сохранены", async () => {
-  const { server, plat } = fresh(); const v = vault(); const d = hvData({ kills: 120, deaths: 4 }, { first_blood: 1 }); const before = JSON.stringify(d);
+  // SDK 0.2.3: allowing the game does not upload the old save; the player imports it explicitly
+  const { server, plat } = fresh(IMPORT_HUB); const v = vault(); const d = hvData({ kills: 120, deaths: 4 }, { first_blood: 1 }); const before = JSON.stringify(d);
   const g = await bootHv(v, plat, d); await g.client.setConnect(true); await g.client.syncNow(); await sleep(50);
+  check(!profileGame(server, USERS.A, "Alice", "hellvault"), "old save uploaded without the import choice");
+  check(await g.client.importLocalProgress() === true, "import refused"); await g.client.syncNow(); await sleep(50);
   const pg = profileGame(server, USERS.A, "Alice", "hellvault");
   check(JSON.stringify(d) === before, "local data changed"); check(pg && pg.stats && pg.stats.kills === 120, "server kills " + JSON.stringify(pg && pg.stats));
-  return `server kills=${pg.stats.kills}, local data unchanged, sessions=${sessionsOf(USERS.A, "hellvault")}`;
+  return `not uploaded on consent; after explicit import: server kills=${pg.stats.kills}, local data unchanged, sessions=${sessionsOf(USERS.A, "hellvault")}`;
 });
 
 await scenario(3, "Повторный импорт", "Нет удвоения результатов", async () => {
-  const { server, plat } = fresh(); const v = vault(); const d = hvData({ kills: 120 });
-  let g = await bootHv(v, plat, d); await g.client.setConnect(true); await g.client.syncNow(); await sleep(30); g.client.destroy();
+  const { server, plat } = fresh(IMPORT_HUB); const v = vault(); const d = hvData({ kills: 120 });
+  let g = await bootHv(v, plat, d); await g.client.setConnect(true); await g.client.importLocalProgress(); await g.client.syncNow(); await sleep(30); g.client.destroy();
   for (let i = 0; i < 3; i++) { g = await bootHv(v, plat, d); await g.client.syncNow(); await sleep(30); g.client.destroy(); }
-  const v2 = vault(); g = await bootHv(v2, plat, d); await g.client.setConnect(true); await g.client.syncNow(); await sleep(30); // same save in a second vault
+  const v2 = vault(); g = await bootHv(v2, plat, d); await g.client.setConnect(true); await g.client.importLocalProgress(); await g.client.syncNow(); await sleep(30); // same save in a second vault
   const pg = profileGame(server, USERS.A, "Alice", "hellvault");
   check(pg.stats.kills === 120, "kills " + pg.stats.kills);
-  return `after 4 restarts + a second vault: kills=${pg.stats.kills}`;
+  return `import + 4 restarts + import again from a second vault: kills=${pg.stats.kills}`;
 });
 
 await scenario(4, "Два одинаковых забега", "Учитываются как два разных забега", async () => {

@@ -6,11 +6,11 @@ export function fakePlatform(server, o = {}) {
   const api = {
     protocol: 1, platformName: "ObsiGama",
     features: o.features ?? ["batched-events"],
-    submits: [],
+    submits: [], linkRequests: [],
     getStatus: () => ({ ...st }),
     onStatusChange: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
     isLinked: (gameId) => links.has(st.userId + "|" + gameId),
-    requestLink: async (req) => { links.add(st.userId + "|" + req.gameId); return { ok: true, userId: st.userId }; },
+    requestLink: async (req) => { api.linkRequests.push({ user: st.userId, intent: req.intent, importLocal: req.importLocal, unassigned: req.unassigned, importable: req.importable }); const ch = o.choose ? o.choose(req, st) : null; if (ch === "deny") return { ok: false, error: "denied" }; links.add(st.userId + "|" + req.gameId); return ch ? { ok: true, userId: st.userId, ...ch } : { ok: true, userId: st.userId }; },
     unlink: () => {},
     submit: async (req) => {
       api.submits.push({ user: st.userId, events: req.events.map((e) => e.type + (e.payload?.id ? ":" + e.payload.id : "")) });

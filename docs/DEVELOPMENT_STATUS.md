@@ -2,6 +2,20 @@
 
 Updated after every stage. Newest first.
 
+## Stage IV-A.6 — final polish & account integrity (SDK 0.2.3; core on `stage-1-reliability-security`, merged into #2–#4)
+
+- **Account integrity (fixed, P0):** progress is kept per account; allowing a game for a new account no longer sends
+  the device's totals. Importing old local progress is a separate, explicit choice in the consent dialog (off by
+  default); unassigned results go to the first account only by choice. Reproduced on isolated Postgres v7 before the
+  fix (B received A's runs, stats, bests and achievements in both games), verified after.
+- **Ribbon icon:** own `obsigama-ribbon` SVG icon (theme colour, crisp at 18/24 px).
+- **#4 only:** Library "Sync now" per game (`game-sync` feature), friends preview in the profile, collapsible
+  achievement groups, readable stat tables with known labels.
+- **Draft only:** `supabase/drafts/20261223100000_grants_hardening.sql` (+ rollback, SQL test in `scripts/test-sql.sh`).
+- **Docs:** `TOKEN_STORAGE.md`, `FRIENDS_API_DESIGN.md`, audit follow-up in `SECURITY_AUDIT_IV_A5.md`.
+- **E2E:** `scripts/e2e-iv-a5` 18/18 on Postgres v7; scenarios 2–3 now import explicitly (documented contract change).
+- Not tested in a real Obsidian window.
+
 ## SDK 0.2.2 — audit fixes (Stage IV-A.5E, on `stage-1-reliability-security`, merged into #2–#4)
 
 Draft, **not published, no tag, no release**; production stays on migration 7.
