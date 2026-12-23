@@ -1,4 +1,4 @@
-import { Modal, Notice, Plugin, Setting, type App, type WorkspaceLeaf } from "obsidian";
+import { addIcon, Modal, Notice, Plugin, Setting, type App, type WorkspaceLeaf } from "obsidian";
 import { PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT } from "@obsigama/sdk";
 import { Backend } from "./backend";
 import { DEFAULT_SUPABASE_URL, HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "./brand";
@@ -11,6 +11,7 @@ import { HubView } from "./views/hub-view";
 import { PrefsStore } from "./ui/prefs-store";
 import { setLanguage, t } from "./i18n";
 import { obsidianLanguage } from "./views/time";
+import { RIBBON_ICON_SVG } from "./ribbon-icon";
 
 export default class SPlugin extends Plugin {
   settings!: SSettings;
@@ -33,6 +34,7 @@ export default class SPlugin extends Plugin {
     this.backend.beforeSignOut = (key) => this.offline.forget(key);
     this.api = new SPlatformAPI(this);
 
+    addIcon(RIBBON_ICON, RIBBON_ICON_SVG); // before the ribbon and the view header use it
     this.registerView(HUB_VIEW_TYPE, (leaf: WorkspaceLeaf) => new HubView(leaf, this));
     this.addRibbonIcon(RIBBON_ICON, PLATFORM_NAME, () => this.openHub());
     this.addCommand({ id: "open-hub", name: t("main.cmdOpen", { brand: PLATFORM_NAME }), callback: () => this.openHub() });
