@@ -48,8 +48,11 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     if (p.games?.length) statTile(stats, fmtDuration(p.games.reduce((a, g) => a + (g.playtime_ms || 0), 0)), t("home.statPlaytime"), "clock");
     statTile(stats, fmtNumber(p.counts.achievements), t("profile.achievements"), "trophy");
     if (p.badges) statTile(stats, fmtNumber(p.badges.length), t("profile.badges"), "award");
-    statTile(stats, fmtNumber(p.counts.friends), t("profile.friends"), "users");
+    const ft = statTile(stats, fmtNumber(p.counts.friends), t("profile.friends"), "users");
+    if (p.friends?.length) friendsTrigger(ft, () => openFriends(el, ctx, p));
   }
+
+  renderFriendsPreview(el, ctx, p);
 
   if (p.badges?.length) {
     const s = section(el, t("profile.badges"));
@@ -89,24 +92,74 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
     }
   }
 
-  if (p.friends?.length) {
-    const s = section(el, t("profile.friends"));
-    const row = s.createDiv({ cls: "og-friend-chips" });
-    for (const f of p.friends) {
-      const chip = row.createEl("button", { cls: "og-friend-chip", attr: { type: "button", "aria-label": t("people.open", { name: f.username }) } });
-      picture(chip, f.avatar_url, f.username, "og-avatar-xs", ctx.image);
-      chip.createSpan({ text: f.username });
-      chip.addEventListener("click", () => ctx.go({ section: "profile", profileName: f.username }));
-    }
-  }
-
   if (!p.games?.length && !p.recent_achievements?.length && !p.activity?.length && !p.badges?.length) {
     emptyState(el, { icon: "gamepad-2", title: p.relation === "self" ? t("profile.emptySelf") : t("profile.empty") });
   }
   if (p.relation === "self") renderEdit(el, ctx, p, head);
 }
 
+// ---------- Friends (IV-A.6 B) ----------
+/** get_profile (migration v7) returns at most this many friends; counts.friends is the real total */
+const SERVER_FRIENDS = 50;
+const FRIENDS_PREVIEW = 3;
+
+function friendsTrigger(tile: HTMLElement, open: () => void): void {
+  tile.addClass("og-stat-link");
+  tile.setAttribute("role", "button");
+  tile.setAttribute("tabindex", "0");
+  tile.setAttribute("aria-haspopup", "dialog");
+  tile.setAttribute("aria-label", t("profile.friendsOpen"));
+  tile.addEventListener("click", open);
+  tile.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+}
+
+function friendChip(row: HTMLElement, ctx: HubCtx, f: NonNullable<Profile["friends"]>[number]): void {
+  const chip = row.createEl("button", { cls: "og-friend-chip", attr: { type: "button", "aria-label": t("people.open", { name: f.username }) } });
+  picture(chip, f.avatar_url, f.username, "og-avatar-xs", ctx.image);
+  chip.createSpan({ text: f.username });
+  chip.addEventListener("click", () => ctx.go({ section: "profile", profileName: f.username }));
+}
+
+/** Up to 3 friends of the viewed player, before badges and showcase; "All friends" / +N opens the full list. */
+function renderFriendsPreview(el: HTMLElement, ctx: HubCtx, p: Profile): void {
+  const list = p.friends ?? [];
+  if (!list.length) return;
+  const total = Math.max(p.counts?.friends ?? 0, list.length);
+  const s = section(el, t("profile.friends"));
+  s.addClass("og-friends-preview");
+  const row = s.createDiv({ cls: "og-friend-chips" });
+  for (const f of list.slice(0, FRIENDS_PREVIEW)) friendChip(row, ctx, f);
+  const rest = total - Math.min(FRIENDS_PREVIEW, list.length);
+  button(row, {
+    text: rest > 0 ? t("profile.friendsMore", { n: rest }) : t("profile.friendsAll"), cls: "og-btn-sm og-friends-all",
+    label: t("profile.friendsAllOf", { name: p.username, n: total }), onClick: () => openFriends(el, ctx, p),
+  }).setAttribute("aria-haspopup", "dialog");
+}
+
+/** The viewed player's friends in a local panel (no request: get_profile already applied their privacy). */
+function openFriends(el: HTMLElement, ctx: HubCtx, p: Profile): void {
+  if (!ctx.alive()) return;
+  el.querySelector(".og-friends-panel")?.remove();
+  const back = el.ownerDocument.activeElement as HTMLElement | null;
+  const list = p.friends ?? [];
+  const total = Math.max(p.counts?.friends ?? 0, list.length);
+  const panel = el.createDiv({ cls: "og-friends-panel og-card", attr: { role: "dialog", "aria-modal": "false", "aria-labelledby": "og-friends-title", tabindex: "-1" } });
+  const head = panel.createDiv({ cls: "og-friends-panel-head" });
+  head.createEl("h3", { cls: "og-friends-panel-title", text: t("profile.friendsOf", { name: p.username, n: total }), attr: { id: "og-friends-title" } });
+  const close = () => { panel.remove(); back?.focus?.(); };
+  button(head, { icon: "x", label: t("profile.friendsClose"), onClick: close });
+  if (total > list.length) {
+    panel.createDiv({ cls: "og-muted og-pad", text: list.length >= SERVER_FRIENDS ? t("profile.friendsCapped", { shown: list.length, n: total }) : t("profile.friendsPartial", { shown: list.length, n: total }) });
+  }
+  const row = panel.createDiv({ cls: "og-friend-chips og-friends-full", attr: { role: "list" } });
+  for (const f of list) friendChip(row, ctx, f);
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+  panel.focus();
+}
+
 const ACH_SHOWN = 6;
+/** expanded achievement groups per profile (kept while the hub is open) */
+const openGroups = new Map<string, Set<string>>();
 /** get_profile (migration v7) returns at most this many recent achievements */
 const SERVER_RECENT = 12;
 type AchRow = { game_id: string; ach_id: string; name?: string; icon?: string | null; unlocked_at: string };
@@ -154,13 +207,34 @@ async function renderAchievements(el: HTMLElement, ctx: HubCtx, p: Profile): Pro
     const groups = new Map<string, AchRow[]>();
     for (const r of rows) { const g = groups.get(r.game_id); if (g) g.push(r); else groups.set(r.game_id, [r]); }
     if (rows.length >= 2000) body.createDiv({ cls: "og-muted og-pad", text: t("profile.achCapped", { n: rows.length }) });
+    const opened = openGroups.get(p.id) ?? new Set<string>();
+    openGroups.set(p.id, opened);
+    let n = 0;
     for (const [gid, list] of groups) {
       const pg = p.games?.find((g) => g.game_id === gid);
-      const grp = body.createDiv({ cls: "og-ach-group" });
-      const h = grp.createEl("h4", { cls: "og-ach-group-title", text: gameName(gid) });
-      h.createSpan({ cls: "og-muted", text: " " + (pg?.achievements_total ? `${list.length}/${pg.achievements_total}` : String(list.length)) });
-      const ul = grp.createDiv({ cls: "og-feed og-ach-feed", attr: { role: "list" } });
-      for (const r of list) achItem(ul, r, allDefs, null, self, ctx);
+      const grp = body.createDiv({ cls: "og-ach-group", attr: { "data-game": gid } });
+      const head = grp.createDiv({ cls: "og-ach-group-head" });
+      const id = `og-achg-${p.id.slice(-6)}-${n++}`;
+      const isOpen = opened.has(gid);
+      const tog = head.createEl("button", { cls: "og-ach-group-toggle", attr: { type: "button", "aria-expanded": String(isOpen), "aria-controls": id } });
+      setIcon(tog.createSpan({ cls: "og-ach-group-chev", attr: { "aria-hidden": "true" } }), "chevron-right");
+      tog.createSpan({ cls: "og-ach-group-title", text: gameName(gid) });
+      tog.createSpan({ cls: "og-muted og-ach-group-count", text: pg?.achievements_total ? `${list.length}/${pg.achievements_total}` : String(list.length), attr: { "aria-label": pg?.achievements_total ? t("ach.count", { n: list.length, total: pg.achievements_total }) : String(list.length) } });
+      button(head, {
+        text: t("profile.gamePage"), cls: "og-btn-sm og-ach-group-open", icon: "arrow-right",
+        label: `${t("profile.gamePage")}: ${gameName(gid)}`, onClick: () => ctx.go({ section: "game", gameId: gid, gameTab: "about" }),
+      });
+      const ul = grp.createDiv({ cls: "og-feed og-ach-feed", attr: { role: "list", id } });
+      let filled = false;
+      const fill = () => { if (filled) return; filled = true; for (const r of list) achItem(ul, r, allDefs, null, self, ctx); };
+      ul.hidden = !isOpen;
+      if (isOpen) fill();
+      tog.addEventListener("click", () => {
+        const now = tog.getAttribute("aria-expanded") !== "true";
+        tog.setAttribute("aria-expanded", String(now));
+        if (now) { fill(); opened.add(gid); } else opened.delete(gid);
+        ul.hidden = !now;
+      });
     }
   };
   more.addEventListener("toggle", () => { if (more.open) void load(); });
@@ -274,7 +348,7 @@ function gameCard(list: HTMLElement, ctx: HubCtx, g: ProfileGame, names: Map<str
     ach.createDiv({ cls: "og-muted", text: t("ach.count", { n: g.achievements, total: g.achievements_total }) });
     progressBar(ach, g.achievements, g.achievements_total);
   }
-  renderStats(card, statEntries(g.best, g.stats, names, { runs: g.runs, playtime_ms: g.playtime_ms }));
+  renderStats(card, statEntries(g.best, g.stats, names, { runs: g.runs, playtime_ms: g.playtime_ms }, g.game_id));
 }
 
 /** Up to three most-played games and the newest achievements, from the same get_profile answer. */

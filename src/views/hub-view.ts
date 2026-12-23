@@ -7,6 +7,7 @@ import { renderNews, resetNewsUi } from "../ui/screens/news";
 import { ItemView, Notice, type WorkspaceLeaf } from "obsidian";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame } from "../backend";
+import type { GameSyncHandle } from "@obsigama/sdk";
 import { AuthForm } from "../auth-form";
 import { signedOutNotice } from "../account-menu";
 import { trustedImageUrl } from "../image-trust";
@@ -94,6 +95,12 @@ export class HubView extends ItemView {
       image: (url) => this.safeImage(url),
       notify,
       openSettings: () => p.openSettings(),
+      openGameSettings: (pid: string) => {
+        const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting;
+        setting?.open();
+        setting?.openTabById(pid);
+      },
+      gameSync: (pid: string) => (p.api as { gameSync?: { get(id: string): GameSyncHandle | null } }).gameSync?.get(pid) ?? null,
       setOnline: (on) => p.setOnline(on),
       confirmFallback: () => p.confirmFallback(),
       notices: this.notices,

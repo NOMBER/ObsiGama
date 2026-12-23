@@ -4,6 +4,7 @@ import { t, tn } from "../i18n";
 import { button, fmtDuration, gameArt, iconButton, pill, progressBar, statusPill } from "./components";
 import type { HubCtx } from "./context";
 import type { InstallStatus, LibraryItem } from "./library-model";
+import { syncButton } from "./game-sync";
 
 /** Play when enabled, Enable when installed but off, Install otherwise. Games unknown to the catalog get none. */
 export function primaryAction(parent: HTMLElement, ctx: HubCtx, g: CatalogGame, status: InstallStatus, compact = false): HTMLButtonElement | null {
@@ -67,6 +68,7 @@ export function gameTile(parent: HTMLElement, ctx: HubCtx, item: LibraryItem, op
   if (item.achievementsTotal) progressBar(body, item.achievements, item.achievementsTotal);
   const actions = tile.createDiv({ cls: "og-tile-actions" });
   primaryAction(actions, ctx, item.game, item.status, true);
+  syncButton(actions, ctx, item);
   if (opts.prefs !== false) prefButtons(actions, ctx, item);
   return tile;
 }
@@ -90,6 +92,7 @@ export function gameRow(parent: HTMLElement, ctx: HubCtx, item: LibraryItem, opt
   }
   const actions = row.createDiv({ cls: "og-row-actions" });
   primaryAction(actions, ctx, item.game, item.status, true);
+  syncButton(actions, ctx, item);
   if (opts.prefs !== false) prefButtons(actions, ctx, item);
   return row;
 }

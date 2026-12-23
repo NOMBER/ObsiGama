@@ -109,7 +109,7 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
   // stat labels from the game's manifest only when online (the vault source works offline with readable raw keys)
   const names = online && progress?.stats.length ? (await ctx.data.statNames([g.id])).get(g.id) : undefined;
   if (!ctx.alive()) return;
-  renderProgress(main, progress, ctx.status().signedIn, names);
+  renderProgress(main, progress, ctx.status().signedIn, names, g.id);
 
   const d = section(side, t("game.details"));
   const dl = d.createEl("dl", { cls: "og-details" });
@@ -131,7 +131,7 @@ async function renderAbout(body: HTMLElement, ctx: HubCtx, g: CatalogGame, statu
   }
 }
 
-function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: boolean, names?: Map<string, string>): void {
+function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: boolean, names?: Map<string, string>, gameId?: string): void {
   const s = section(parent, t("game.progress"));
   if (!p) {
     s.createDiv({ cls: "og-muted", text: signedIn ? t("game.noProgress") : t("game.noProgressGuest") });
@@ -149,7 +149,7 @@ function renderProgress(parent: HTMLElement, p: GameProgress | null, signedIn: b
     s.createDiv({ cls: "og-muted", text: t("home.lastPlayed", { when: fromNow(iso) }) });
   }
   if (p.stats.length) {
-    renderStats(s, statEntries(null, Object.fromEntries(p.stats), names), 6);
+    renderStats(s, statEntries(null, Object.fromEntries(p.stats), names, {}, gameId), 6);
   }
 }
 

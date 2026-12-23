@@ -118,7 +118,10 @@ describe("A2: Show all = every achievement the viewer may see, grouped by game",
     expect(h.calls.some((c) => c.startsWith("userAch:"))).toBe(false); // nothing loaded until opened
     det.open = true; det.dispatchEvent(new Event("toggle")); await settle();
     const groups = Array.from(det.querySelectorAll(".og-ach-group"));
-    expect(groups.map((g) => g.querySelector(".og-ach-group-title")!.textContent)).toEqual(["Mini Old Games 2/67", "HELLVAULT 15/20"]);
+    expect(groups.map((g) => g.querySelector(".og-ach-group-toggle")!.textContent)).toEqual(["Mini Old Games2/67", "HELLVAULT15/20"]);
+    // IV-A.6 C: groups start collapsed; expanding renders the rows already loaded
+    expect(det.querySelectorAll(".og-ach-row").length).toBe(0);
+    for (const g of groups) g.querySelector<HTMLButtonElement>(".og-ach-group-toggle")!.click();
     expect(det.querySelectorAll(".og-ach-row").length).toBe(all.length);
     expect(text(groups[1])).toContain("Kill your first monster.");
     det.open = false; det.dispatchEvent(new Event("toggle")); det.open = true; det.dispatchEvent(new Event("toggle")); await settle();

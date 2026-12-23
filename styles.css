@@ -551,6 +551,13 @@
 .og-stat-row dt { color: var(--og-text-muted); overflow-wrap: anywhere; }
 .og-hub .og-stat-row dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .og-stat-row.is-empty dd { opacity: 0.7; }
+/* IV-A.6 D: zebra rows from theme variables (rows are display: contents, so their cells carry the stripe) */
+.og-stat-list.og-zebra { gap: 0; }
+.og-stat-list.og-zebra .og-stat-row > dt, .og-stat-list.og-zebra .og-stat-row > dd { padding: 3px var(--og-space-2); min-width: 0; }
+.og-stat-list.og-zebra .og-stat-row:nth-child(even) > dt, .og-stat-list.og-zebra .og-stat-row:nth-child(even) > dd { background: var(--background-secondary-alt, var(--og-surface-2)); }
+.og-stat-list.og-zebra .og-stat-row > dt { border-radius: var(--og-radius-s) 0 0 var(--og-radius-s); }
+.og-stat-list.og-zebra .og-stat-row > dd { border-radius: 0 var(--og-radius-s) var(--og-radius-s) 0; }
+.og-stat-list.og-zebra { grid-template-columns: minmax(0, 1fr) minmax(0, max-content); }
 .og-feed-when { margin-left: auto; flex: none; white-space: nowrap; }
 .og-feed-text { min-width: 0; overflow-wrap: anywhere; }
 .og-hub.og-size-compact .og-pgame-head { flex-wrap: wrap; }
@@ -582,3 +589,27 @@
 .og-ach-row-desc, .og-ach-row-game { font-size: var(--og-fs-xs, 0.85em); overflow-wrap: anywhere; }
 .og-ach-all .og-ach-group { margin-top: var(--og-space-3); }
 .og-ach-group-title { margin: 0 0 var(--og-space-1); font-size: var(--og-fs-sm); overflow-wrap: anywhere; }
+
+/* IV-A.6 G: per-game "Sync now" (compact: icon only on tiles, text in rows) */
+.og-sync { display: inline-flex; }
+.og-tile-actions .og-sync .og-btn-text { display: none; }
+.og-sync.is-synced .og-btn-icon { color: var(--text-success, var(--text-muted)); }
+.og-sync.is-error .og-btn-icon { color: var(--text-error); }
+.og-sync.is-syncing .og-btn-icon { animation: og-spin 1s linear infinite; }
+@keyframes og-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .og-sync.is-syncing .og-btn-icon { animation: none; } }
+
+/* IV-A.6 B: friends preview + panel; C: collapsible achievement groups */
+.og-stat.og-stat-link { cursor: pointer; }
+.og-stat.og-stat-link:hover .og-stat-label, .og-stat.og-stat-link:focus-visible .og-stat-label { color: var(--og-accent-soft); text-decoration: underline; }
+.og-stat.og-stat-link:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.og-friends-all { align-self: center; }
+.og-friends-panel { margin: var(--og-space-3) 0; padding: var(--og-space-3); }
+.og-friends-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--og-space-2); }
+.og-friends-panel-title { margin: 0; overflow-wrap: anywhere; }
+.og-ach-group-head { display: flex; align-items: center; gap: var(--og-space-2); flex-wrap: wrap; }
+.og-ach-group-toggle { display: inline-flex; align-items: center; gap: var(--og-space-1); flex: 1; min-width: 0; background: none; box-shadow: none; padding: var(--og-space-1); text-align: left; font-weight: var(--og-fw-bold); }
+.og-ach-group-toggle .og-ach-group-title { overflow-wrap: anywhere; min-width: 0; }
+.og-ach-group-toggle[aria-expanded="true"] .og-ach-group-chev { transform: rotate(90deg); }
+.og-ach-group-chev { display: inline-flex; transition: transform 0.15s; }
+@media (prefers-reduced-motion: reduce) { .og-ach-group-chev { transition: none; } }

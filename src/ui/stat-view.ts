@@ -4,6 +4,7 @@
 import { t } from "../i18n";
 import { fmtDuration, fmtNumber } from "./components";
 import { statLabel } from "./game-stats";
+import { MANIFEST_FLAG_LABELS } from "./known-stat-labels";
 
 export interface StatEntry { key: string; label: string; value: string; empty: boolean }
 
@@ -25,7 +26,8 @@ export function formatStat(key: string, v: unknown): { value: string; empty: boo
  * rest in their original order. `skip` lists keys already shown elsewhere with the same value (runs, play time).
  */
 export function statEntries(best: Record<string, unknown> | null, stats: Record<string, unknown> | null,
-  names: Map<string, string> | undefined, skip: Record<string, unknown> = {}): StatEntry[] {
+  names: Map<string, string> | undefined, skip: Record<string, unknown> = {}, gameId?: string): StatEntry[] {
+  const flags = (gameId && MANIFEST_FLAG_LABELS[gameId]) || {};
   const seen = new Map<string, unknown>();
   for (const [k, v] of Object.entries(best ?? {})) seen.set(k, v);
   for (const [k, v] of Object.entries(stats ?? {})) if (!seen.has(k)) seen.set(k, v);
@@ -34,7 +36,7 @@ export function statEntries(best: Record<string, unknown> | null, stats: Record<
   const rank = (k: string) => (bestKeys.has(k) ? 0 : KEY_HINT.test(k) ? 1 : 2);
   return all.map(([k, v], i) => ({ k, v, i, r: rank(k) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
-    .map(({ k, v }) => ({ key: k, label: names?.get(k) || statLabel(k), ...formatStat(k, v) }));
+    .map(({ k, v }) => ({ key: k, label: names?.get(k) || flags[k] || statLabel(k), ...formatStat(k, v) }));
 }
 
 /** First `n` non-empty entries go to the grid; everything else (empty values included) to "More". */
@@ -59,7 +61,7 @@ export function renderStats(parent: HTMLElement, entries: StatEntry[], n = 4): v
   if (rest.length) {
     const more = parent.createEl("details", { cls: "og-stat-more" });
     more.createEl("summary", { text: key.length ? t("stat.more", { n: rest.length }) : t("stat.all", { n: rest.length }) });
-    const dl = more.createEl("dl", { cls: "og-stat-list" });
+    const dl = more.createEl("dl", { cls: "og-stat-list og-zebra" });
     for (const e of rest) {
       const row = dl.createDiv({ cls: "og-stat-row" + (e.empty ? " is-empty" : "") });
       row.createEl("dt", { text: e.label });

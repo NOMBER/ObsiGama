@@ -32,6 +32,10 @@ export interface HubCtx {
   image: ImageGate;
   notify(msg: string, ms?: number): void;
   openSettings(): void;
+  /** a game's own settings tab (its plugin id) */
+  openGameSettings(pluginId: string): void;
+  /** feature game-sync: the handle a running game's SDK registered, or null */
+  gameSync(pluginId: string): import("@obsigama/sdk").GameSyncHandle | null;
   setOnline(on: boolean): Promise<void>;
   confirmFallback(): Promise<void>;
   /** notifications (bell + page) */
