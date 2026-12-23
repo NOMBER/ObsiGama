@@ -26,13 +26,39 @@ export interface LocalState {
   lastError: string | null;
   /** account-wide values from the last successful sync */
   server: Record<string, StatValue>;
+  /**
+   * SDK 0.2.1: operations applied by endRun({ opId }): fingerprint of the result (`h`) and the client time it was
+   * recorded (`at`). See SClient.pruneOps() for how long they are kept.
+   */
+  ops: Record<string, { h: string; at: number }>;
+  /**
+   * SDK 0.2.3: progress attributed to each account (key = PlatformStatus.accountKey or user id), built only from
+   * results queued for that account, unassigned results the player added to it, server unlocks for it, and an
+   * explicit "Import local progress" into it. A full snapshot for an account carries only this, never the device-wide
+   * totals above (those stay local: menus, local achievements). Missing in 0.2.2 files: nothing is attributed, the
+   * device-wide totals stay local until the player imports them (no owner is guessed).
+   */
+  accounts: Record<string, AccountProgress>;
+}
+
+export interface AccountProgress {
+  stats: Record<string, StatValue>;
+  statAt: Record<string, number>;
+  achievements: Record<string, number>;
+  best: Record<string, { value: number; at: number }>;
+  /** client time of the last explicit import of this device's local progress into the account */
+  importedAt: number | null;
+}
+
+export function emptyAccount(): AccountProgress {
+  return { stats: {}, statAt: {}, achievements: {}, best: {}, importedAt: null };
 }
 
 export function emptyState(): LocalState {
   return {
     v: 1, connect: false, linkedUserId: null, snapshotFor: null, linkDenied: false,
     stats: {}, statAt: {}, achievements: {}, best: {}, queue: [], attempts: 0,
-    lastSyncAt: null, lastError: null, server: {},
+    lastSyncAt: null, lastError: null, server: {}, ops: {}, accounts: {},
   };
 }
 
@@ -51,11 +77,26 @@ export function normalizeState(raw: unknown): LocalState {
   if (isObj(raw.statAt)) for (const [k, v] of Object.entries(raw.statAt)) if (finite(v)) s.statAt[k] = v;
   if (isObj(raw.achievements)) for (const [k, v] of Object.entries(raw.achievements)) if (finite(v)) s.achievements[k] = v;
   if (isObj(raw.best)) for (const [k, v] of Object.entries(raw.best)) if (isObj(v) && finite(v.value)) s.best[k] = { value: v.value, at: finite(v.at) ? v.at : 0 };
-  if (Array.isArray(raw.queue)) s.queue = raw.queue.filter((e) => isObj(e) && typeof e.idem === "string" && typeof e.type === "string") as SyncEvent[];
+  if (Array.isArray(raw.queue)) s.queue = raw.queue.filter((e) => isObj(e) && typeof e.idem === "string" && typeof e.type === "string" && isObj(e.payload)) as SyncEvent[];
   s.attempts = finite(raw.attempts) ? raw.attempts : 0;
   s.lastSyncAt = finite(raw.lastSyncAt) ? raw.lastSyncAt : null;
   s.lastError = typeof raw.lastError === "string" ? raw.lastError : null;
   if (isObj(raw.server)) for (const [k, v] of Object.entries(raw.server)) if (finite(v) || typeof v === "string") s.server[k] = v;
+  if (isObj(raw.ops)) {
+    for (const [k, v] of Object.entries(raw.ops)) if (isObj(v) && typeof v.h === "string" && finite(v.at)) s.ops[k] = { h: v.h, at: v.at };
+  } else if (Array.isArray(raw.ops)) {
+    for (const k of raw.ops) if (typeof k === "string") s.ops[k] = { h: "", at: 0 }; // unpublished draft format
+  }
+  if (isObj(raw.accounts)) for (const [k, a] of Object.entries(raw.accounts)) {
+    if (!isObj(a)) continue;
+    const o = emptyAccount();
+    if (isObj(a.stats)) for (const [i, v] of Object.entries(a.stats)) if (finite(v) || typeof v === "string") o.stats[i] = v;
+    if (isObj(a.statAt)) for (const [i, v] of Object.entries(a.statAt)) if (finite(v)) o.statAt[i] = v;
+    if (isObj(a.achievements)) for (const [i, v] of Object.entries(a.achievements)) if (finite(v)) o.achievements[i] = v;
+    if (isObj(a.best)) for (const [i, v] of Object.entries(a.best)) if (isObj(v) && finite(v.value)) o.best[i] = { value: v.value, at: finite(v.at) ? v.at : 0 };
+    o.importedAt = finite(a.importedAt) ? a.importedAt : null;
+    s.accounts[k] = o;
+  }
   return s;
 }
 
@@ -144,9 +185,85 @@ export function mergeAchievementMaps(a: Record<string, number>, b: Record<string
   return out;
 }
 
-/** Full progress snapshot used for backfill when linking (server merges with max/union rules). */
-export function snapshotPayload(s: LocalState): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+/**
+ * Progress snapshot used for backfill when linking (the server merges with max/union rules).
+ * `pending`: sum/count deltas still queued for the same account. They are subtracted from the totals, so the
+ * snapshot carries only progress that no queued event will send (played before the SDK, before 0.2.0, or imported):
+ * max(server, local - pending) + pending never counts a delta twice and never loses one.
+ */
+/**
+ * Values the snapshot must leave out because they may come from results that belong to another account or to no
+ * account yet (SDK 0.2.2): queued events not owned by the snapshot's account.
+ * - `since`: client time of the oldest such event; achievements unlocked and personal bests set at or after it are
+ *   left out (they reach their own account with those events, or with a later snapshot once nothing foreign waits);
+ * - `stats` / `boards`: non-additive stats and leaderboards those events touch are left out.
+ * Additive stats need no exclusion: every queued delta is subtracted (see pendingDeltas(…, null, …, true)).
+ */
+export interface SnapshotExclusions { since: number | null; stats: Set<string>; boards: Set<string> }
+
+export function snapshotPayload(s: LocalState, m?: GameManifest, pending: Record<string, number> = {}, ex?: SnapshotExclusions): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+  const since = ex?.since ?? null;
   const best: Record<string, number> = {};
-  for (const [k, v] of Object.entries(s.best)) best[k] = v.value;
-  return { stats: { ...s.stats }, achievements: { ...s.achievements }, best };
+  for (const [k, v] of Object.entries(s.best)) {
+    if (ex && (ex.boards.has(k) || (since != null && v.at >= since))) continue;
+    best[k] = v.value;
+  }
+  const stats: Record<string, StatValue> = {};
+  const statAt: Record<string, number> = {};
+  for (const [k, v] of Object.entries(s.stats)) {
+    const def = m ? findStat(m, k) : undefined;
+    if (def && (def.agg === "sum" || def.agg === "count") && finite(v)) stats[k] = Math.max(0, v - (pending[k] ?? 0));
+    else if (ex?.stats.has(k)) continue;
+    else stats[k] = v;
+    if (s.statAt[k] != null) statAt[k] = s.statAt[k];
+  }
+  const achievements: Record<string, number> = {};
+  for (const [k, t] of Object.entries(s.achievements)) if (since == null || t < since) achievements[k] = t;
+  return Object.keys(statAt).length
+    ? { stats, achievements, best, statAt }
+    : { stats, achievements, best };
+}
+
+/** The part of LocalState the stat/score/achievement rules touch, for one account's attributed progress. */
+function asState(a: AccountProgress): LocalState {
+  return a as unknown as LocalState;
+}
+
+/** SDK 0.2.3: adds the effect of queued events to the account they belong to (see LocalState.accounts). */
+export function attributeEvents(s: LocalState, m: GameManifest, key: string, events: SyncEvent[]): void {
+  const a = (s.accounts[key] ??= emptyAccount());
+  for (const e of events) {
+    if (e.type === "stat") applyStat(asState(a), m, e.payload.id, e.payload.value, e.at);
+    else if (e.type === "score") applyScore(asState(a), m, e.payload.lb, e.payload.value, e.at);
+    else if (e.type === "achievement") applyAchievement(asState(a), m, e.payload.id, Number.isFinite(e.payload.unlockedAt) ? e.payload.unlockedAt : e.at);
+  }
+}
+
+/** SDK 0.2.3: the player's explicit import of this device's local progress into one account (max / union rules). */
+export function importIntoAccount(s: LocalState, m: GameManifest, key: string, at: number): void {
+  const a = (s.accounts[key] ??= emptyAccount());
+  for (const [id, v] of Object.entries(s.stats)) applyStat(asState(a), m, id, v, s.statAt[id] ?? at, true);
+  for (const [lb, b] of Object.entries(s.best)) applyScore(asState(a), m, lb, b.value, b.at);
+  for (const [id, t] of Object.entries(s.achievements)) applyAchievement(asState(a), m, id, t);
+  a.importedAt = at;
+}
+
+/** Device progress not attributed to this account yet (what an import would add); counts per kind. */
+export function importableCounts(s: LocalState, m: GameManifest, key: string | null): { stats: number; best: number; achievements: number } {
+  const a = key ? s.accounts[key] : undefined;
+  let stats = 0, best = 0, achievements = 0;
+  for (const [id, v] of Object.entries(s.stats)) {
+    const def = findStat(m, id);
+    if (!def) continue;
+    const cur = a?.stats[id];
+    if (cur === undefined || (finite(v) && finite(cur) && v > cur && def.agg !== "min") || (def.agg === "min" && finite(v) && finite(cur) && v < cur)) stats++;
+  }
+  for (const [lb, b] of Object.entries(s.best)) if (!a?.best[lb] || a.best[lb].value !== b.value) best++;
+  for (const id of Object.keys(s.achievements)) if (a?.achievements[id] == null) achievements++;
+  return { stats, best, achievements };
+}
+
+/** Snapshot of the progress attributed to one account (SDK 0.2.3). `pending`: that account's queued deltas. */
+export function accountSnapshot(a: AccountProgress, m: GameManifest, pending: Record<string, number>): Extract<SyncEvent, { type: "snapshot" }>["payload"] {
+  return snapshotPayload(asState(a), m, pending);
 }
