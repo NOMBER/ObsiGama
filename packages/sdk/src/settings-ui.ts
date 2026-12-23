@@ -12,6 +12,8 @@ export interface ButtonLike {
   onClick(cb: (evt: MouseEvent) => unknown): unknown;
 }
 export interface SettingLike {
+  /** Obsidian's Setting has it; used to hide the "unassigned results" row when there are none */
+  settingEl?: HTMLElement;
   setName(n: string): unknown;
   setDesc(d: string): unknown;
   addToggle(cb: (t: ToggleLike) => unknown): unknown;
@@ -44,6 +46,14 @@ const T = {
     pending: (n: number) => `${n} pending`,
     last: (d: string) => `last sync ${d}`,
     as: (u: string) => `as ${u}`,
+    unassigned: (n: number) => `${n} not assigned to an account`,
+    assignName: "Results not assigned to an account",
+    assignDesc: (n: number, u: string | null, p: string) => `${n} result(s) on this device belong to no ${p} account yet (played while sync was off, while signed out, or while another account was signed in). They are kept here until you choose.${u ? ` Add them to @${u}?` : ` Sign in to ${p} to add them to your account.`}`,
+    assignBtn: (u: string | null) => (u ? `Add to @${u}` : "Add to my account"),
+    importName: "Local progress on this device",
+    importDesc: (n: number, u: string, p: string) => `This device has ${n} stat(s), best score(s) or achievement(s) that are not in @${u} on ${p} (for example played before connecting, or by another account). Connecting does not import them. Import them into @${u}? ${p} asks you to confirm.`,
+    importBtn: (u: string) => `Import into @${u}`,
+    importedAt: (d: string) => `Imported ${d}.`,
   },
   ru: {
     name: (p: string) => `Подключить к ${p}`,
@@ -67,6 +77,14 @@ const T = {
     pending: (n: number) => `в очереди: ${n}`,
     last: (d: string) => `последняя: ${d}`,
     as: (u: string) => `как ${u}`,
+    unassigned: (n: number) => `без аккаунта: ${n}`,
+    assignName: "Результаты без аккаунта",
+    assignDesc: (n: number, u: string | null, p: string) => `Результатов на этом устройстве, ещё не привязанных к аккаунту ${p}: ${n} (сыграны при выключенной синхронизации, без входа или под другим аккаунтом). Они хранятся здесь, пока вы не решите.${u ? ` Добавить их в @${u}?` : ` Войдите в ${p}, чтобы добавить их в свой аккаунт.`}`,
+    assignBtn: (u: string | null) => (u ? `Добавить в @${u}` : "Добавить в мой аккаунт"),
+    importName: "Локальный прогресс на этом устройстве",
+    importDesc: (n: number, u: string, p: string) => `На этом устройстве есть статистика, рекорды или достижения (${n}), которых нет в @${u} в ${p} (например, сыгранные до подключения или другим аккаунтом). При подключении они не переносятся. Импортировать их в @${u}? ${p} попросит подтвердить.`,
+    importBtn: (u: string) => `Импортировать в @${u}`,
+    importedAt: (d: string) => `Импортировано ${d}.`,
   },
 };
 
@@ -77,6 +95,7 @@ export function statusText(s: SyncStatus, lang: SdkLang = "en"): string {
   const parts = [typeof v === "function" ? v(s.platformName) : v];
   if (s.username && (s.state === "synced" || s.state === "pending")) parts.push(t.as("@" + s.username));
   if (s.pending && s.state !== "off") parts.push(t.pending(s.pending));
+  if (s.unassigned) parts.push(t.unassigned(s.unassigned));
   if (s.lastSyncAt) parts.push(t.last(new Date(s.lastSyncAt).toLocaleString(lang)));
   if (s.lastError && (s.state === "error" || s.state === "pending")) parts.push(`(${s.lastError})`);
   return parts.join(" · ");
@@ -100,7 +119,28 @@ export function addConnectSetting(containerEl: HTMLElement, client: SClient, Set
   statusRow.setName(t.status);
   statusRow.addButton((b) => { b.setButtonText(t.syncNow); b.onClick(() => { void client.syncNow(); }); });
   statusRow.addButton((b) => { b.setButtonText(t.open(p)); b.onClick(() => client.openPlatform()); });
-  const render = (s: SyncStatus) => statusRow.setDesc(statusText(s, opts.lang));
+  // Unassigned results: only ever added to an account by this explicit button (or the hub's consent dialog).
+  const assignRow = new Setting(containerEl);
+  assignRow.setName(t.assignName);
+  assignRow.addButton((b) => { b.setButtonText(t.assignBtn(null)); b.onClick(() => { void client.assignUnassigned(); }); });
+  // SDK 0.2.3: importing this device's local progress is a separate explicit action (never part of connecting)
+  const importRow = new Setting(containerEl);
+  importRow.setName(t.importName);
+  importRow.addButton((b) => { b.setButtonText(t.importBtn("")); b.onClick(() => { void client.importLocalProgress(); }); });
+  const render = (s: SyncStatus) => {
+    statusRow.setDesc(statusText(s, opts.lang));
+    const show = s.unassigned > 0 && s.state !== "off";
+    if (assignRow.settingEl) assignRow.settingEl.hidden = !show;
+    const who = s.state === "signed-out" || s.state === "not-configured" || s.state === "platform-disabled" || s.state === "no-platform" ? null : s.username;
+    assignRow.setDesc(t.assignDesc(s.unassigned, who, p));
+    const btn = assignRow.settingEl?.querySelector("button");
+    if (btn) { btn.textContent = t.assignBtn(who); btn.disabled = !who; }
+    const canImport = s.importable > 0 && !!who && (s.state === "synced" || s.state === "pending" || s.state === "needs-link" || s.state === "error");
+    if (importRow.settingEl) importRow.settingEl.hidden = !canImport;
+    importRow.setDesc(canImport ? t.importDesc(s.importable, who, p) : s.importedAt ? t.importedAt(new Date(s.importedAt).toLocaleString(opts.lang ?? "en")) : "");
+    const ib = importRow.settingEl?.querySelector("button");
+    if (ib) { ib.textContent = t.importBtn(who ?? ""); ib.disabled = !canImport; }
+  };
   render(client.getStatus());
   return client.on("status", render);
 }
