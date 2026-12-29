@@ -7,7 +7,7 @@ by an agent on its own.
 | # | Stage | Target | Status |
 |---|---|---|---|
 | I | Reliability & Security | 1.2.0, SDK 0.2.0, migration 7 | **In review** (branch `stage-1-reliability-security`) |
-| II | Global Redesign + full offline library | 2.0.0 | Not started |
+| II | Global Redesign + full offline library | 2.0.0 | **Draft PR** (branch `stage-2-global-redesign`, depends on PR #1) |
 | III | Game pages, extended catalog, global levels, profiles, achievements | 2.1–2.2 | Not started |
 | IV | Leaderboards (periods, friends, modes) and friend challenges | 2.3 | Not started |
 | V | Replay (monthly / yearly summaries) | 2.4 | Not started |
@@ -30,13 +30,24 @@ profiles, achievements → Leaderboards and challenges → Replay → Cloud Save
 - [x] README migration order, docs listed in `AGENTS.md`
 - [ ] Owner: review the PR, back up, apply migration 7, manual test in a test vault (`docs/TESTING.md`), then release
 
-## Stage II: Global Redesign (2.0.0), main points
+## Stage II: Global Redesign (2.0.0)
 
-Split `src/views/hub-view.ts` into modules (shell/navigation, dashboard, library, catalog, game page, profile, friends,
-notifications, shared components) before adding screens. Design tokens from `docs/DESIGN_SYSTEM.md` (ObsiGama Dark,
-Light, native Obsidian theme), all CSS scoped under `.s-hub`. Left navigation, dashboard, library grid/list with
-favourites, hidden games, search, sort, filters. Localisation (en, ru, auto) with central dictionaries.
-The offline library data model from Stage I (`src/offline.ts`, `src/offline-store.ts`) is the base for the new library screen.
+Branch `stage-2-global-redesign` (from the Stage I branch). Review and merge only after PR #1.
+
+- [x] `src/views/hub-view.ts` split: shell/navigation (`src/ui/shell.ts`), screens (`src/ui/screens/`: dashboard,
+      library, catalog, game, profile, friends, notifications, auth), shared components (`src/ui/components.ts`,
+      `game-tile.ts`), UI state (`route.ts`, `prefs.ts`), data loading (`data.ts`, `library-data.ts`)
+- [x] Design system: ObsiGama Dark (default), Light, Native; tokens, left navigation (wide / rail / compact strip),
+      keyboard navigation, focus ring, ARIA, `prefers-reduced-motion`
+- [x] Dashboard: greeting, installed quick access, recently played, favourites, library overview, achievements and
+      activity when the profile has them, empty states
+- [x] Library: grid / list, search, sort, filters, favourites, hidden games, Installed / Not installed statuses,
+      Play / Install / Enable, works offline; favourites / hidden / recent stored per account + server
+- [x] Catalog: search, sort, filters (all / installed / not installed / in library), paging for large catalogs
+- [x] Stage I account menu in the top bar (no second sign-in flow); account switch resets screen, history, search
+- [x] English and Russian, automatic from Obsidian's language or chosen in settings; central dictionaries `src/i18n/`
+- [x] No new Supabase requests; same caches; screens not shown are not loaded
+- [ ] Owner: manual check in Obsidian (`docs/MANUAL_TEST_WINDOWS.md`, section 10), then merge after PR #1
 
 ## Later stages: notes carried from Stage I
 

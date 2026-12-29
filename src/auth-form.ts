@@ -4,6 +4,8 @@
 // - the password is dropped after every sign-up / sign-in attempt that is finished, and when the form is left;
 // - a sign-up that needs email confirmation never looks like a sign-in.
 
+import { t } from "./i18n";
+
 export type AuthMode = "signin" | "signup";
 export type SignUpResult = "signed-in" | "confirm-email";
 
@@ -71,5 +73,5 @@ export class AuthForm {
 }
 
 export function confirmEmailText(email: string): string {
-  return `Almost there: confirm your email. We sent a link to ${email}. You are not signed in yet: open the link, then sign in here with your email and password.`;
+  return t("auth.confirmEmail", { email });
 }

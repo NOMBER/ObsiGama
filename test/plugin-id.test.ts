@@ -10,7 +10,7 @@ describe("plugin id", () => {
     expect(PLATFORM_READY_EVENT).toBe(`${m.id}:ready`);
     expect(PLATFORM_UNLOAD_EVENT).toBe(`${m.id}:unload`);
     expect(m.name).toBe("GAMA Hub");
-    expect(m.version).toBe("1.2.0");
+    expect(m.version).toBe("2.0.0");
     expect(m.minAppVersion).toBe("1.8.7");
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     const versions = JSON.parse(readFileSync(new URL("../versions.json", import.meta.url), "utf8"));

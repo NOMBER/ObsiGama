@@ -4,6 +4,7 @@ import {
   FEATURE_BATCHED_EVENTS, FEATURE_GAME_SYNC, FEATURE_IMPORT_CONSENT, FEATURE_LINK_CHOICES, PROTOCOL_VERSION, type GameSyncHandle, type AwardedBadge, type EventResult, type LinkRequest, type PlatformError, type LinkResponse, type PlatformAPI, type PlatformStatus,
   type SubmitRequest, type SubmitResponse,
 } from "@obsigama/sdk";
+import { t } from "./i18n";
 import { PLATFORM_NAME } from "./brand";
 import type SPlugin from "./main";
 import { OfflineError } from "./net";
@@ -264,36 +265,31 @@ class ConsentModal extends Modal {
   }
   onOpen(): void {
     const { contentEl, c } = this;
-    const who = `your ${PLATFORM_NAME} account${this.username ? ` @${this.username}` : ""}`;
+    const who = this.username ? t("modal.cWhoUser", { brand: PLATFORM_NAME, name: this.username }) : t("modal.cWho", { brand: PLATFORM_NAME });
+    const at = this.username ? "@" + this.username : PLATFORM_NAME;
     if (c.importOnly) {
-      this.setTitle(`Import local progress into ${this.username ? "@" + this.username : PLATFORM_NAME}?`);
-      contentEl.createEl("p", {
-        text: `${this.gameName} will add the progress saved on this device (${c.importable} stat(s), best score(s) and achievement(s)) to ${who}. Totals are merged (the higher value is kept), nothing is removed. This cannot be undone from the game.`,
-      });
+      this.setTitle(t("modal.iTitle", { who: at }));
+      contentEl.createEl("p", { text: t("modal.iBody", { game: this.gameName, n: c.importable, who }) });
     } else {
-      this.setTitle(`Connect ${this.gameName} to ${PLATFORM_NAME}?`);
-      contentEl.createEl("p", {
-        text: `${this.gameName} will send your results to ${who} after each run. It never gets your password or login token. You can disconnect it any time in ${PLATFORM_NAME} settings.`,
-      });
-      if (c.otherAccount) {
-        contentEl.createEl("p", { cls: "mod-warning", text: `The progress saved in this vault was synced to another account before. It stays with that account unless you choose to import it below.` });
-      }
+      this.setTitle(t("modal.cTitle", { game: this.gameName, brand: PLATFORM_NAME }));
+      contentEl.createEl("p", { text: t("modal.cBody2", { game: this.gameName, who, brand: PLATFORM_NAME }) });
+      if (c.otherAccount) contentEl.createEl("p", { cls: "mod-warning", text: t("modal.cOther") });
       if (c.importable > 0) {
         new Setting(contentEl)
-          .setName(`Import local progress into ${this.username ? "@" + this.username : "this account"}`)
-          .setDesc(`${c.importable} stat(s), best score(s) and achievement(s) saved on this device. Off: only results from now on are sent.`)
+          .setName(t("modal.cImportToggle", { who: at }))
+          .setDesc(t("modal.cImportDesc", { n: c.importable }))
           .addToggle((tg) => tg.setValue(this.picked.importLocal).onChange((v) => { this.picked.importLocal = v; }));
       }
       if (c.unassigned > 0) {
         new Setting(contentEl)
-          .setName(`Add ${c.unassigned} unassigned result(s)`)
-          .setDesc(`Recorded in this vault without an account (sync off, signed out, or another account signed in). Off: they stay only on this device.`)
+          .setName(t("modal.cAssignToggle", { n: c.unassigned }))
+          .setDesc(t("modal.cAssignDesc"))
           .addToggle((tg) => tg.setValue(this.picked.assignUnassigned).onChange((v) => { this.picked.assignUnassigned = v; }));
       }
     }
     new Setting(contentEl)
-      .addButton((b) => b.setButtonText("Not now").onClick(() => this.finish(false)))
-      .addButton((b) => b.setButtonText(c.importOnly ? "Import" : "Allow").setCta().onClick(() => this.finish(true)));
+      .addButton((b) => b.setButtonText(t("modal.notNow")).onClick(() => this.finish(false)))
+      .addButton((b) => b.setButtonText(c.importOnly ? t("modal.import") : t("modal.allow")).setCta().onClick(() => this.finish(true)));
   }
   private finish(v: boolean): void {
     this.decided = true;

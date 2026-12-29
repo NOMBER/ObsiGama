@@ -1,4 +1,4 @@
-# Checks every pull request and pushes to main / the Stage I branch: build, lint, unit tests, SQL tests and the
+# Checks every pull request and pushes to main / the stage branches: build, lint, unit tests, SQL tests and the
 # migration rehearsal on a throwaway Postgres container.
 # No secrets, no releases, no tags, no access to any Supabase project: read-only repository token only.
 name: CI
@@ -9,6 +9,8 @@ on:
     branches:
       - main
       - stage-1-reliability-security
+      - stage-2-global-redesign
+      - stage-3-game-pages-profiles
 
 permissions:
   contents: read

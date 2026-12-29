@@ -61,6 +61,14 @@ export class OfflineStore {
     return on;
   }
 
+  /** 2.0 keeps favourites and launches per account (src/ui/prefs.ts); the 1.2.0 device-wide copy is dropped. */
+  clearLegacy(): void {
+    if (!this.data.favourites.length && !Object.keys(this.data.recent).length) return;
+    this.data.favourites = [];
+    this.data.recent = {};
+    this.scheduleSave();
+  }
+
   /** Sign-out: the account's private data leaves this device's cache right away. */
   async forget(accountKey: string): Promise<void> {
     this.data = forgetAccount(this.data, accountKey);
