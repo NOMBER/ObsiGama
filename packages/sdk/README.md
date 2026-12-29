@@ -42,6 +42,7 @@ else retryLater(runId);                           // same call again later; neve
 
 ## Changelog
 
+- **0.2.4** — per-account achievement unlock on a shared device (Stage IV-A.7). `endRun()` and `unlockAchievement()` check the active account's own achievements, so account B can independently earn an achievement account A already unlocked on this device.
 - **0.2.3** — account integrity (Stage IV-A.6H). Connecting a game to an account is no longer an import: the snapshot
   for an account carries only progress attributed to it (its own runs, unassigned results the player added, an
   explicit import). New `importLocalProgress()`, `SyncStatus.importable` / `importedAt`, LinkRequest `intent` /

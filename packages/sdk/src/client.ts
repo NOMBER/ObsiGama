@@ -3,7 +3,7 @@
 // the SDK links to OBSIGAMA (in the same vault) and sends each finished run in one batch.
 
 import type { GameManifest, StatDef } from "./manifest";
-import { findBoard, findStat, validateManifest } from "./manifest";
+import { findAchievement, findBoard, findStat, validateManifest } from "./manifest";
 import {
   FEATURE_BATCHED_EVENTS, FEATURE_LINK_CHOICES, type GameSyncInfo, PLATFORM_PLUGIN_ID, PLATFORM_READY_EVENT, PLATFORM_UNLOAD_EVENT, PROTOCOL_VERSION, SDK_VERSION,
   type AwardedBadge, type EventResult, type PlatformAPI, type PlatformStatus, type StatValue, type SyncEvent,
@@ -235,9 +235,13 @@ export class SClient {
   unlockAchievement(id: string): void {
     this.safe(() => {
       const at = this.now();
-      if (!applyAchievement(this.state, this.manifest, id, at)) return;
-      this.queue([{ idem: newIdem(at), at, type: "achievement", payload: { id, unlockedAt: at } }]);
-      this.emit("achievement", { id, source: "local" });
+      const owner = this.accountForNewEvents();
+      // SDK 0.2.4: another account's device-wide unlock must not stop this account from earning the same achievement.
+      const freshForOwner = owner != null && !this.state.accounts[owner]?.achievements[id] && !!findAchievement(this.manifest, id);
+      const freshGlobal = applyAchievement(this.state, this.manifest, id, at);
+      if (!freshGlobal && !freshForOwner) return;
+      this.queue([{ idem: newIdem(at), at, type: "achievement", payload: { id, unlockedAt: at } }], owner);
+      if (freshGlobal) this.emit("achievement", { id, source: "local" });
       this.saveSoon();
     });
   }
@@ -292,11 +296,15 @@ export class SClient {
           if (applyScore(this.state, this.manifest, lb, v, at) !== "invalid") ev.push({ idem: k, at, type: "score", payload: { lb, value: v } });
           else this.log(`[OBSIGAMA SDK] invalid score for "${lb}"`);
         }
+        const owner = acct !== undefined ? acct : this.accountForNewEvents();
         for (const id of achs) {
           const k = key();
-          if (applyAchievement(this.state, this.manifest, id, at)) {
+          // SDK 0.2.4: check per-account unlock too so account B can earn an achievement account A already has on this device.
+          const freshForOwner = owner != null && !this.state.accounts[owner]?.achievements[id] && !!findAchievement(this.manifest, id);
+          const freshGlobal = applyAchievement(this.state, this.manifest, id, at);
+          if (freshGlobal || freshForOwner) {
             ev.push({ idem: k, at, type: "achievement", payload: { id, unlockedAt: at } });
-            this.emit("achievement", { id, source: "local" });
+            if (freshGlobal) this.emit("achievement", { id, source: "local" });
           }
         }
         if (op) for (const e of ev) e.ops = [op];
