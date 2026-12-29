@@ -16,6 +16,6 @@ shot() { # name width height
     --window-size="$2,$3" --screenshot="$OUT/$1.png" "file://$OUT/page-$1.html?s=$1" >/dev/null 2>&1
   echo "$OUT/$1.png"
 }
-for s in home library library-list catalog game profile friends light native ru ru-library empty guest offline network-error many-games auth; do shot "$s" 1280 900; done
+for s in home library library-list catalog game game-achievements game-leaderboards game-offline profile profile-level friends light native ru ru-library empty guest offline network-error many-games auth; do shot "$s" 1280 900; done
 shot medium 760 900
 shot compact 420 860

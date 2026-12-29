@@ -10,6 +10,7 @@ import { setIcon } from "obsidian";
 import { button, emptyState, fmtDuration, fmtNumber, gameArt, picture, progressBar, section, statTile } from "../components";
 import type { HubCtx } from "../context";
 import { activityText, friendMsg } from "../text";
+import { statLabel } from "../game-stats";
 
 export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void> {
   const name = ctx.route().profileName ?? ctx.status().username;
@@ -32,13 +33,20 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
   }
   if (p.bio) el.createEl("p", { cls: "og-prose og-bio", text: p.bio });
 
+  await renderLevel(el, ctx, p);
+  if (!ctx.alive()) return;
+
   if (p.counts) {
     const stats = el.createDiv({ cls: "og-stats" });
     statTile(stats, fmtNumber(p.counts.games), t("profile.games"), "library");
     statTile(stats, fmtNumber(p.counts.runs), t("profile.runs"), "repeat");
+    if (p.games?.length) statTile(stats, fmtDuration(p.games.reduce((a, g) => a + (g.playtime_ms || 0), 0)), t("home.statPlaytime"), "clock");
     statTile(stats, fmtNumber(p.counts.achievements), t("profile.achievements"), "trophy");
+    if (p.badges) statTile(stats, fmtNumber(p.badges.length), t("profile.badges"), "award");
     statTile(stats, fmtNumber(p.counts.friends), t("profile.friends"), "users");
   }
+
+  renderShowcase(el, ctx, p);
 
   if (p.badges?.length) {
     const s = section(el, t("profile.badges"));
@@ -65,7 +73,7 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
       const stats = Object.entries({ ...(g.best ?? {}), ...(g.stats ?? {}) }).slice(0, 6);
       if (stats.length) {
         const dl = i.createDiv({ cls: "og-kv" });
-        for (const [k, v] of stats) { dl.createSpan({ cls: "og-muted", text: k }); dl.createSpan({ text: String(v) }); }
+        for (const [k, v] of stats) { dl.createSpan({ cls: "og-muted", text: statLabel(k) }); dl.createSpan({ text: String(v) }); }
       }
       const ach = row.createDiv({ cls: "og-row-ach" });
       if (g.achievements_total) {
@@ -108,6 +116,43 @@ export async function renderProfile(el: HTMLElement, ctx: HubCtx): Promise<void>
   }
 
   if (p.relation === "self") renderEdit(el, ctx, p, head);
+}
+
+/** Level card: real levels only when the server lists the "levels" feature (draft migration v8); otherwise a notice. */
+async function renderLevel(el: HTMLElement, ctx: HubCtx, p: Profile): Promise<void> {
+  if (!ctx.data.levelsAvailable()) {
+    const card = el.createDiv({ cls: "og-card og-level og-level-pending" });
+    setIcon(card.createSpan({ cls: "og-level-icon", attr: { "aria-hidden": "true" } }), "sparkles");
+    const txt = card.createDiv();
+    txt.createDiv({ cls: "og-label", text: t("level.title") });
+    txt.createDiv({ cls: "og-muted", text: t("level.pending") });
+    return;
+  }
+  const map = await ctx.data.levels([p.id]);
+  const lv = map?.get(p.id);
+  if (!lv || !ctx.alive()) return;
+  const card = el.createDiv({ cls: "og-card og-level" });
+  card.createDiv({ cls: "og-level-badge", text: String(lv.level), attr: { "aria-hidden": "true" } });
+  const txt = card.createDiv({ cls: "og-level-text" });
+  txt.createDiv({ cls: "og-label", text: t("level.n", { n: lv.level }) });
+  txt.createDiv({ cls: "og-muted", text: lv.max ? t("level.max", { xp: fmtNumber(lv.xp) }) : t("level.xp", { into: fmtNumber(lv.into), need: fmtNumber(lv.need), xp: fmtNumber(lv.xp) }) });
+  if (!lv.max) progressBar(txt, lv.into, lv.need);
+}
+
+/** Up to three most-played games and the newest achievements, from the same get_profile answer. */
+function renderShowcase(el: HTMLElement, ctx: HubCtx, p: Profile): void {
+  const top = [...(p.games ?? [])].filter((g) => g.playtime_ms > 0 || g.runs > 0)
+    .sort((a, b) => b.playtime_ms - a.playtime_ms || b.runs - a.runs).slice(0, 3);
+  if (!top.length) return;
+  const s = section(el, t("profile.showcase"));
+  const row = s.createDiv({ cls: "og-showcase" });
+  for (const g of top) {
+    const card = row.createEl("button", { cls: "og-card og-showcase-item", attr: { type: "button", "aria-label": t("game.open", { name: g.name }) } });
+    gameArt(card, { id: g.game_id, name: g.name, icon_url: g.icon_url }, "og-showcase-art", ctx.image);
+    card.createDiv({ cls: "og-showcase-name", text: g.name });
+    card.createDiv({ cls: "og-muted", text: fmtDuration(g.playtime_ms) + (g.achievements_total ? " · " + t("ach.count", { n: g.achievements, total: g.achievements_total }) : "") });
+    card.addEventListener("click", () => ctx.go({ section: "game", gameId: g.game_id, gameTab: "about" }));
+  }
 }
 
 function relationButtons(parent: HTMLElement, ctx: HubCtx, p: Profile): void {
@@ -172,7 +217,7 @@ function renderEdit(el: HTMLElement, ctx: HubCtx, p: Profile, head: HTMLElement)
   const showRev = () => revRow.toggleClass("og-hidden", !(revKnown !== null && privacy.value === "friends"));
   showRev();
   privacy.addEventListener("change", showRev);
-  void ctx.backend.reviewsPublic().then((v) => {
+  void ctx.data.reviewsPublic().then((v) => {
     if (!ctx.alive()) return;
     revKnown = v;
     revPublic.checked = v === true;
@@ -196,6 +241,8 @@ function renderEdit(el: HTMLElement, ctx: HubCtx, p: Profile, head: HTMLElement)
         if (revKnown !== null) revKnown = revPublic.checked;
         ctx.data.reviewPages = null;
         ctx.data.invalidate("profile:");
+        ctx.data.invalidate("reviews-public");
+        ctx.data.invalidate("levels:");
         msg.setText(t("action.saved"));
         if (u !== p.username) ctx.rerender();
       } catch (e) { msg.setText((e as Error).message); }

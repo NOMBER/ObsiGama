@@ -1,7 +1,7 @@
 // A fake plugin (backend, offline store, prefs, API) to render the real HubView in jsdom and in the screenshot
 // harness. Everything is in memory; no network. Data is invented for tests only and never leaves the process.
 /* eslint-disable */
-import type { BackendStatus, CatalogGame, FriendRow, NoticeRow, Profile } from "../../src/backend";
+import type { AchievementDef, BackendStatus, CatalogGame, FriendRow, NoticeRow, Profile } from "../../src/backend";
 import { emptyOfflineCache, type LocalProgress } from "../../src/offline";
 import { PrefsStore } from "../../src/ui/prefs-store";
 import { DEFAULT_SETTINGS, type SSettings } from "../../src/settings";
@@ -29,6 +29,15 @@ export interface Scenario {
   settings?: Partial<SSettings>;
   /** ms delay for every server call */
   delayMs?: number;
+  /** achievement lists and my unlocks per game id */
+  achievements?: Record<string, AchievementDef[]>;
+  myAchievements?: Record<string, { ach_id: string; unlocked_at: string }[]>;
+  /** the server lists "levels" (draft migration v8); xp per user id */
+  levels?: Record<string, number> | null;
+  reviewsPublic?: boolean;
+  leaderboards?: Record<string, { lb_id: string; name: string | null; sort: "asc" | "desc" }[]>;
+  /** rows per "gameId:lbId" */
+  boards?: Record<string, { rank: number; user_id: string; username: string; avatar_url: string | null; value: number; achieved_at: string }[]>;
 }
 
 export function game(id: string, name: string, extra: Partial<CatalogGame> = {}): CatalogGame {
@@ -66,7 +75,13 @@ export function makeFakePlugin(sc: Scenario) {
     markNotificationsRead: () => call("markRead", () => 0),
     gameReviewsPage: (id: string) => call("reviews:" + id, () => ({ game_id: id, up: 0, down: 0, total: 0, mine: null, reviews: [], next: null })),
     searchUsers: () => call("searchUsers", () => []),
-    reviewsPublic: () => call("reviewsPublic", () => false),
+    reviewsPublic: () => call("reviewsPublic", () => sc.reviewsPublic ?? false),
+    gameLeaderboards: (id: string) => call("lbs:" + id, () => sc.leaderboards?.[id] ?? []),
+    leaderboard: (id: string, lb: string) => call(`lb:${id}:${lb}`, () => sc.boards?.[`${id}:${lb}`] ?? []),
+    supports: (f: string) => f === "levels" && !!sc.levels,
+    gameAchievements: (id: string) => call("ach:" + id, () => sc.achievements?.[id] ?? []),
+    myGameAchievements: (id: string) => call("myAch:" + id, () => sc.myAchievements?.[id] ?? []),
+    levels: (ids: string[]) => sc.levels ? call("levels", () => ids.filter((i) => sc.levels![i] !== undefined).map((i) => ({ id: i, xp: sc.levels![i], level: 0 }))) : Promise.resolve(null),
     addToLibrary: (id: string) => call("addToLibrary:" + id, () => undefined),
     signOut: async () => { calls.push("signOut"); user = null; epoch.bump(); backend.emit(); },
     signIn: async () => { calls.push("signIn"); },

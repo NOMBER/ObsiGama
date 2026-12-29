@@ -13,6 +13,26 @@ add a new one with a later timestamp. Every file is safe to run more than once.
 | 6 | `20261125100100_reviews_and_catalog.sql` | Reviews RPCs, `launch_command`, `in_store`, icon URLs | applied |
 | 7 | `20261201100000_stage1_reliability_security.sql` | Stage I (1.2.0), see below **applied** (8 Dec 2026, owner; preflight, verify and row counts passed). **Frozen: never edit.** |
 
+| 8 (draft) | `supabase/drafts/20261208100000_v8_levels.sql` | Levels: `level_of`, `player_xp` (internal), `get_levels`, `server_info()` schema 8 | **PENDING, not applied anywhere.** Not in `supabase/migrations/`. |
+
+## Pending: draft migration v8 (levels, Stage III)
+
+Status: **pending owner decision. Not applied to production, not applied to any Supabase project.** It runs only on
+throwaway Postgres in CI and locally (`scripts/test-sql.sh`: apply → `supabase/tests/v8_levels.sql` → rollback →
+check schema 7 is back → apply again). The file sits in `supabase/drafts/` so `supabase db push` and the
+`supabase/migrations/*.sql` loop never pick it up.
+
+- Additive only: 3 functions and a new `server_info()`. No table, no column, no trigger, no RLS change, no change to
+  `ingest_batch` / `ingest_batch_v2` or any existing RPC. Rules and reasoning: `docs/LEVELS.md`.
+- Privacy: `get_levels` returns only players the caller may see (`can_view`: self, public profile, accepted friend);
+  at most 50 per call. `player_xp` has no privacy check and is **not executable** by `anon` / `authenticated`.
+- Cost: one small aggregate per player shown; the client calls it only when `server_info()` lists `levels`, so
+  today's production server (schema 7) never receives a `get_levels` call.
+- Rollback: `supabase/drafts/20261208100000_v8_levels_rollback.sql` (drops the 3 functions, restores the schema 7
+  `server_info()`). No data to restore.
+- To ship (owner): back up as for migration 7, move the file to `supabase/migrations/` (keep the timestamp), apply
+  it in a test project first, then production; after that the hub shows real levels without a plugin update.
+
 ## Migration 7: Stage I reliability and security
 
 One transaction (`begin … commit`): if any statement fails, nothing is changed.

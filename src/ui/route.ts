@@ -1,7 +1,7 @@
 // Hub navigation as plain data: which section is open, its parameters, and the back stack. Pure, unit-tested.
 
 export type Section = "home" | "library" | "catalog" | "friends" | "profile" | "notifications" | "game" | "auth";
-export type GameTab = "about" | "reviews";
+export type GameTab = "about" | "achievements" | "leaderboards" | "reviews";
 
 export interface Route {
   section: Section;
