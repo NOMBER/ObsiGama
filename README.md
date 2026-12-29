@@ -24,6 +24,13 @@ playable offline. A game that opts in (its own **Connect to ObsiGama** toggle, o
  └──────────────────────┘proc └──────────────────────────┘       └──────────────────────────┘
 ```
 
+## Manual installation & upgrading (Release Candidate / local builds)
+
+1. Download or build `main.js`, `manifest.json`, and `styles.css` (`npm ci && npm run build`).
+2. Copy them into `<vault>/.obsidian/plugins/obsigama/`.
+3. When upgrading an existing installation, replace **only** `main.js`, `manifest.json`, and `styles.css` — keep `data.json` intact so your settings and local state are preserved.
+4. Enable **GAMA Hub** in *Settings → Community plugins*. See `docs/RELEASE_NOTES_RC.md` for the full RC compatibility matrix and checklist.
+
 ## Getting started
 
 1. Install **ObsiGama** from *Settings → Community plugins* and enable it.

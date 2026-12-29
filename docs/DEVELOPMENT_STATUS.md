@@ -2,6 +2,14 @@
 
 Updated after every stage. Newest first.
 
+## Stage IV-A.7 — Release Candidate & final stabilization (SDK 0.2.4; core on `stage-1-reliability-security`, merged into #2–#4)
+
+- **Account isolation (fixed, blocker):** SDK 0.2.4 checks per-account achievement state in `endRun()` and `unlockAchievement()` so Account B can independently earn achievements Account A already unlocked on the same device. Mini Old Games evaluates achievements per account in `obsigama-sessions.json`. Verified on isolated Postgres v7.
+- **Hub cache invalidation after game sync:** `PlatformApi.submit()` and Library "Sync now" invalidate cached profile/levels/achievements/leaderboards and refresh open hub views immediately so new runs appear right away.
+- **UI fixes (#4):** Profile achievement groups now collapse cleanly (`.og-feed[hidden]` override fixed + `og-hidden` + preserved `<details>` state); duplicate native `title` tooltips removed in favour of Obsidian's `aria-label`; compact gear button in Library opens installed game plugin settings directly with safe handling for missing/disabled/no-tab plugins.
+- **HELLVAULT (#2):** Visual folder picker in Kill Log Export (desktop Electron dialog with in-vault boundary enforcement + built-in `FuzzySuggestModal` vault folder picker); Escape-resume (`Game.resume()`) run time attribution fixed.
+- **RC docs:** `CHANGELOG.md`, `docs/RELEASE_NOTES_RC.md`, `README.md` install/upgrade guide. Full unit/DOM (348), SQL (602), and E2E (18/18) checks green. Not tested in a real Obsidian window.
+
 ## Stage IV-A.6 — final polish & account integrity (SDK 0.2.3; core on `stage-1-reliability-security`, merged into #2–#4)
 
 - **Account integrity (fixed, P0):** progress is kept per account; allowing a game for a new account no longer sends
