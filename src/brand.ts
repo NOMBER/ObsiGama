@@ -4,7 +4,8 @@
 // because game plugins find ObsiGama by that id.
 export const PLATFORM_NAME = "ObsiGama";
 export const HUB_VIEW_TYPE = "obsigama-hub";
-export const RIBBON_ICON = "gamepad-2";
+/** registered in main.ts from ribbon-icon.ts (was the generic "gamepad-2") */
+export const RIBBON_ICON = "obsigama-ribbon";
 
 // The official ObsiGama server. The publishable key is public by design (Supabase: "safe to expose ... source code");
 // it only reaches what Row Level Security allows. Never put a secret / service_role key here.

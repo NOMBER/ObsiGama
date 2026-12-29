@@ -1,0 +1,98 @@
+# Testing
+
+## Everything at once
+
+```bash
+npm ci
+npm run check                      # build (typecheck hub + SDK + examples, esbuild) + lint + unit tests
+PGHOST=/tmp PGPORT=55432 PGUSER=postgres bash scripts/test-sql.sh          # SQL suites, needs a scratch Postgres 15+
+PGHOST=/tmp PGPORT=55432 PGUSER=postgres bash scripts/rehearse-migration.sh  # migration 7 procedure end to end
+```
+
+CI (`.github/workflows/ci.yml`) runs all of this on every pull request and on pushes to `main` and the Stage I
+branch, with a throwaway `postgres:17` service container. It has a read-only token, no secrets, and never talks to
+a Supabase project.
+
+Never point these scripts at production: they drop and recreate the databases `s_platform_test`,
+`s_platform_test_upgrade`, `s_platform_test_rehearsal` and `s_platform_test_rehearsal_restored` on the server you give them.
+
+## Scratch Postgres (no Docker needed)
+
+```bash
+sudo apt-get install -y postgresql            # binaries only; we start our own cluster
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin | tail -1)
+$PGBIN/initdb -D /tmp/pgdata -U postgres --auth=trust
+$PGBIN/pg_ctl -D /tmp/pgdata -o "-p 55432 -k /tmp -c listen_addresses=''" -l /tmp/pg.log start
+# … run the tests …
+$PGBIN/pg_ctl -D /tmp/pgdata stop
+```
+
+`supabase/tests/stub_supabase.sql` creates what Supabase normally provides (roles `anon`, `authenticated`,
+`service_role`, `auth.uid()`, `auth.users`, `storage.*`), so the migrations run unchanged.
+
+## SQL suites
+
+| File | Runs on | Checks |
+|---|---|---|
+| `supabase/tests/smoke.sql` | migrations 1–7 (fresh) | sign-up trigger, RLS, ingest_batch rules, badges, friends, notifications, reviews (73 checks) |
+| `supabase/tests/stage1.sql` | fresh, and upgrade path 1–6 + data → 7 | ingest_batch_v2 (roll-ups, `n`, idempotency, validation, size), roll-ups above 2147483647 ms kept exactly, v1 still works with split parts, paging RPCs, review privacy (anon / stranger / friend / author / opt-in, RPCs, counters and RLS), grants, avatar/icon/launch checks, re-run of 7 (61 checks) |
+| `supabase/tests/stage1_rollback.sql` | upgrade path | `procedures/stage1/04_rollback.sql` keeps v1 working and review privacy; 7 can be re-applied (4 checks) |
+| `scripts/rehearse-migration.sh` | its own database | 1–6 + production-like data (`procedures/stage1/rehearsal_seed.sql`) → preflight → `pg_dump` → apply → verify → row counts and play time unchanged → re-apply → rollback → re-apply → restore into a new database = pre-migration counts |
+
+## Unit tests (`npm test`, vitest)
+
+| Area | Files |
+|---|---|
+| SDK queue, state, client | `packages/sdk/test/queue.test.ts`, `state.test.ts`, `client.test.ts` |
+| Stage I sync guarantees (repros of the 0.1.1 bugs, lost responses, 5,000-run offline, account isolation, unassigned results after an account switch / sign-out, crash safety) | `packages/sdk/test/stage1-sync.test.ts` |
+| SDK status text | `packages/sdk/test/settings-ui.test.ts` |
+| Stale answers after an account switch / sign-out (backend with a mocked Supabase client) | `test/session-race.test.ts` |
+| Consent dialog rule (always ask for imports / unassigned results) | `test/link-consent.test.ts` |
+| Hub + real SDK against new / old / rolled-back servers | `test/hub-sdk-compat.test.ts` |
+| Server fallback, sync pause until confirmed, per-server ids, session ownership | `test/server.test.ts` |
+| ingest v2 → v1 fallback | `test/ingest-route.test.ts` |
+| A/B race (owner review t60u): switch account or server while the SDK saves state, request in flight, lost answer + resend counted once (deterministic, held `persist()` / `submit()`) | `packages/sdk/test/account-race.test.ts` |
+| Sign-out, restart, A → B → A with the real supabase-js client against a fake Supabase API (offline sign-out, sign-up during an active session, email confirmation) | `test/sign-out.test.ts` |
+| Auth form wiped on account change / password dropped, account menu, tab after an account change | `test/auth-form.test.ts` |
+| SDK: A → sign out → B → sign out → A, restart, unassigned results | `packages/sdk/test/sign-out-cycle.test.ts` |
+| Hub side of the A/B race: token pinned per batch, no v1 fallback after an account/server switch, `SubmitRequest.accountKey` check | `test/ingest-pin.test.ts` |
+| Links per server + account, 1.1 migration | `test/links.test.ts` |
+| Launch command safety | `test/plugin-host.test.ts` |
+| Trusted images | `test/image-trust.test.ts` |
+| Request cache (TTL, LRU, dedupe, scope, no write-back after invalidate) | `test/request-cache.test.ts` |
+| Offline library model and cache file | `test/offline.test.ts` |
+| Network guard while offline | `test/net-guard.test.ts` |
+
+## Manual test in Obsidian (owner, before a release)
+
+Step by step for Windows, with an isolated test Supabase project (in Russian): `docs/MANUAL_TEST_WINDOWS.md`.
+Use a **test vault**, not your main one.
+
+1. Copy `main.js`, `manifest.json`, `styles.css` from the PR build (or `npm run build`) into
+   `<test vault>/.obsidian/plugins/obsigama/`; install HELLVAULT and Mini Old Games from the community directory.
+2. Sign in, open the catalog, library, friends, a profile, a game page with reviews ("Show more").
+3. In a game, turn on "Connect to ObsiGama", allow it, finish a run; check runs and stats in the hub library.
+4. Turn Online / sync off: the hub shows "On this device" with installed games and local progress; Play works.
+   Play a few runs, turn it back on, check the runs arrive once.
+5. Settings → custom server: paste only a URL (no key) → Apply: a notice explains the problem and the hub keeps working
+   on the official server, with a banner "Game sync is paused". Finish a run in a game: it is **not** sent (game
+   status "not configured"). Press "Sync to the built-in server" → dialog → confirm: the run arrives. Change the
+   field again: sync is paused again. Clear both fields → Apply.
+6. Account switch: with a game linked to account A, sign out and sign in as B (or with a second test account), play a
+   run: the game's settings show "1+ not assigned to an account" and nothing is sent to A or B. Switch back to A: still
+   not sent. Press "Add to @A": it arrives once.
+7. Reviews (after migration 7): with a "friends only" profile, write a review; check from a non-friend account and
+   signed out that it is hidden (and not counted), from a friend that it is shown; turn on "Show my game reviews to
+   everyone" in the profile editor: visible to everyone.
+8. Sign out: the hub returns to the signed-out catalog; switch accounts quickly while the bell is loading: the other
+   account's notifications never appear.
+9. A/B race: link a game (SDK 0.2.0 build) in A and B; on a **test** project slow down `ingest_log` inserts (SQL in
+   `docs/MANUAL_TEST_WINDOWS.md`), finish a run in A and switch to B within 5 s: the run is counted once for A and
+   nothing for B. Remove the slow-down trigger afterwards.
+10. Account menu: signed in, click the nickname (chevron): "Signed in as @name", My profile, Switch account, Sign out.
+    Sign out: the hub shows the signed-out catalog, the bell and nickname are gone, no old name or notifications; the
+    sign-in form has no email or password from before. Games keep their saves; a run played now is "not assigned".
+11. Switch A → B → A (sign out, sign in as the other): each account shows only its own library, friends, notifications
+    and review state; restart Obsidian after each step: the signed-in account (or none, after a sign-out) comes back.
+12. Create account with email confirmation on: the hub stays signed out and says "confirm your email, you are not
+    signed in yet"; after confirming, Sign in works. Creating an account while signed in as A signs A out first.

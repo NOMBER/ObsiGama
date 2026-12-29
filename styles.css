@@ -14,6 +14,7 @@
 .s-title { font-weight: 600; }
 .s-muted { color: var(--text-muted); font-size: var(--font-ui-small); }
 .s-error { color: var(--text-error); margin: 8px 0; }
+.s-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-m); border: 1px solid var(--text-warning); color: var(--text-normal); background: var(--background-secondary); }
 .s-empty { color: var(--text-muted); padding: 24px 8px; text-align: center; }
 .s-desc { margin: 6px 0; font-size: var(--font-ui-small); }
 .s-tag { font-size: var(--font-ui-smaller); padding: 1px 6px; border-radius: 10px; background: var(--background-modifier-hover); }
@@ -40,6 +41,9 @@
 .s-line { padding: 3px 0; font-size: var(--font-ui-small); border-bottom: 1px solid var(--background-modifier-border-hover); }
 .s-edit button { margin-top: 8px; }
 
+.s-account-btn { display: inline-flex; align-items: center; gap: 2px; }
+.s-account-caret { display: inline-flex; }
+.s-account-caret svg { width: 14px; height: 14px; }
 .s-header-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 .s-icon-btn { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .s-icon-btn svg { width: 16px; height: 16px; }

@@ -48,12 +48,15 @@ No server setup is needed: the plugin uses the official ObsiGama server.
 | `packages/sdk/` | Dependency-free SDK for game plugins (offline-first state, queue, sync, settings toggle) |
 | `examples/mini-old-games`, `examples/hellvault` | Ready integration code + manifests for the two existing games ([Mini Old Games](https://github.com/NOMBER/Mini-Old-Games), [HELLVAULT](https://github.com/NOMBER/HELLVAULT)) |
 | `supabase/migrations/` | Database schema, RLS, RPCs, triggers, storage buckets, seed (badges + 2 games) |
-| `supabase/tests/` | SQL smoke tests (run on plain Postgres with a Supabase stub) |
+| `supabase/tests/` | SQL tests (smoke, Stage I, rollback; run on plain Postgres with a Supabase stub) |
 | `scripts/approve-game.mjs` | Maintainer: validates a game submission issue → icon WebP + SQL (never runs SQL) |
 | `scripts/manifest-to-sql.mjs` | Registers a game: manifest JSON → SQL |
 | `.github/ISSUE_TEMPLATE/add-game.yml` | "Add a game" submission form |
 | [`INTEGRATION.md`](INTEGRATION.md) | How to connect any game plugin |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Design notes and decisions |
+| [`docs/DATABASE_MIGRATIONS.md`](docs/DATABASE_MIGRATIONS.md) | Migration order, what each does, backup and rollback |
+| [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/TESTING.md`](docs/TESTING.md) | Security model; how to run every test |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md), [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) | Stages and current status |
 
 ## Privacy and network use (disclosure)
 
@@ -71,9 +74,16 @@ As required by Obsidian's developer policies:
 - **Who sees it:** your profile, games and achievements are public or friends-only (your privacy setting);
   reviews you post on a game page are visible to everyone. Your email is never shown to other players.
   Uploaded avatars are public images.
-- **Off switch:** Settings → ObsiGama → **Online / sync**. When off, ObsiGama makes **no network requests at all**,
-  accepts nothing from games, and games keep their results in a local queue until you switch it back on.
-- Your login session is stored in the plugin's `data.json`. Game plugins never see it or any key.
+- **Off switch:** Settings → ObsiGama → **Online / sync**. When off, ObsiGama makes **no network requests at all**
+  (images included), accepts nothing from games, and games keep their results in a local queue until you switch it
+  back on. The hub still lists installed games with their local progress and can start them.
+- **Images** are loaded only from the ObsiGama server's own storage (or are bundled in the plugin), so viewing a
+  profile never contacts a third-party host.
+- **Files on your device:** your login session is stored in the plugin's `data.json` (one entry per server).
+  `offline-cache.json` in the plugin folder keeps the public catalog, the ids of your library games, recently opened
+  games and favourites for offline use; your account's entry is removed when you sign out. To show local progress
+  offline, ObsiGama reads (never writes) the `obsigama-sync.json` files of installed games. Game plugins never see your
+  session or any key.
 - To delete your account and data, open an issue in this repository or contact the author.
 
 ## Run your own server (optional)
@@ -83,9 +93,20 @@ ObsiGama works out of the box with the official server. To run a private copy of
 1. **Create the project.** Go to <https://supabase.com>, sign in, **New project**, pick the Free plan, any name
    (e.g. `s-hub`), a strong database password, and a region close to your players.
 2. **Apply the database schema.** Either:
-   - **SQL editor (no tools needed):** open *SQL Editor* → *New query*, paste the contents of
-     `supabase/migrations/20261111100000_init_schema.sql`, **Run**. Then do the same with
-     `supabase/migrations/20261111100100_seed_badges_and_games.sql`.
+   - **SQL editor (no tools needed):** open *SQL Editor* → *New query*, paste the contents of each file in
+     `supabase/migrations/` and **Run**, one after another, in this order:
+     1. `20261111100000_init_schema.sql`
+     2. `20261111100100_seed_badges_and_games.sql`
+     3. `20261120100000_real_games.sql`
+     4. `20261120120000_mini_old_games_caps.sql`
+     5. `20261125100000_notifications.sql`
+     6. `20261125100100_reviews_and_catalog.sql`
+     7. `20261201100000_stage1_reliability_security.sql` (ObsiGama 1.2.0; older hubs work with or without it)
+
+     Details, backup and rollback: [`docs/DATABASE_MIGRATIONS.md`](docs/DATABASE_MIGRATIONS.md). Optional after 7:
+     `insert into public.server_config(key, value) values ('public_url', 'https://<your-project>.supabase.co');`
+     makes the database accept avatar URLs only from your own project. Change the catalog `icon_url`s to your
+     project's URL before running 6 and 7 (7 requires icons to be WebP files in the `game-icons` bucket).
    - **Supabase CLI:**
      ```bash
      npm i -g supabase            # or: brew install supabase/tap/supabase
@@ -103,7 +124,8 @@ ObsiGama works out of the box with the official server. To run a private copy of
 4. **Copy the keys:** *Project Settings* → *API keys*: **Project URL** and the **publishable** (`sb_publishable_…`)
    or legacy `anon` key. Never use a secret / `service_role` key in the plugin.
 5. **In Obsidian:** Settings → ObsiGama → *Advanced: custom server* → paste the URL and key → **Apply**
-   (clear both fields to go back to the official server). Open ObsiGama from the ribbon (gamepad icon)
+   (clear both fields to go back to the official server). If a field is empty or invalid, ObsiGama keeps using the
+   official server and says what is wrong ("Server in use" in settings, a banner in the hub). Open ObsiGama from the ribbon (gamepad icon)
    and create your account.
 
 Free tier fit: fewer than 1,000 players use a tiny share of the free limits (50k monthly users, 500 MB database,
@@ -147,7 +169,7 @@ npm install
 npm run build        # typecheck (plugin, SDK, examples) + esbuild -> main.js
 npm run lint         # eslint with Obsidian's official rules (eslint-plugin-obsidianmd)
 npm test             # unit tests (SDK state/queue/client, image math, game submissions)
-./scripts/test-sql.sh   # SQL smoke tests; needs a local Postgres 15+ (PGHOST/PGPORT/PGUSER)
+./scripts/test-sql.sh   # SQL tests; needs a scratch Postgres 15+ (PGHOST/PGPORT/PGUSER), see docs/TESTING.md
 ```
 
 To try it, copy `main.js`, `manifest.json`, `styles.css` into `<vault>/.obsidian/plugins/obsigama/` and enable it.

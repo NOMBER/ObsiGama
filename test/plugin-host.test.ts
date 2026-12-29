@@ -18,15 +18,28 @@ describe("plugin install and launch helpers", () => {
     expect(resolveLaunchCommand("vault-shards", "open", ids)).toBe("vault-shards:open");
     expect(resolveLaunchCommand("vault-shards", "vault-shards:open", ids)).toBe("vault-shards:open");
     expect(resolveLaunchCommand("vault-shards", "missing", ids)).toBe("vault-shards:open");
+    expect(resolveLaunchCommand("good-old-games", "good-old-games:open-hub", ["good-old-games:open-hub", "good-old-games:play-snake"])).toBe("good-old-games:open-hub");
   });
 
-  it("falls back to an open/play command, then the first command", () => {
+  it("never runs another plugin's command or an arbitrary first command", () => {
+    const ids = ["x:reset-progress", "x:delete-save", "other:open", "editor:delete-file", "x"];
+    expect(resolveLaunchCommand("x", "other:open", ids)).toBe(null);
+    expect(resolveLaunchCommand("x", "editor:delete-file", ids)).toBe(null);
+    expect(resolveLaunchCommand("x", null, ids)).toBe(null);
+    expect(resolveLaunchCommand("x", "x:", ids)).toBe(null);
+    expect(resolveLaunchCommand("", "open", ["open"])).toBe(null);
+    // a plugin id that is a prefix of another must not match it
+    expect(resolveLaunchCommand("vault", null, ["vault-shards:open"])).toBe(null);
+  });
+
+  it("falls back only to well-known start commands, in order", () => {
     expect(resolveLaunchCommand("good-old-games", null, [
       "good-old-games:close-popup",
       "good-old-games:open-hub",
       "good-old-games:play-snake",
     ])).toBe("good-old-games:open-hub");
-    expect(resolveLaunchCommand("x", null, ["x:stats", "x:help"])).toBe("x:stats");
+    expect(resolveLaunchCommand("x", null, ["x:start", "x:play"])).toBe("x:play");
+    expect(resolveLaunchCommand("x", null, ["x:stats", "x:help"])).toBe(null);
     expect(resolveLaunchCommand("x", "x:nope", [])).toBe(null);
   });
 });

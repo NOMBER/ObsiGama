@@ -58,8 +58,10 @@ describe("SClient", () => {
     await c.setConnect(true);
     expect(p.api.requestLink).toHaveBeenCalledOnce();
     expect(p.sent).toHaveLength(1);
-    expect(p.sent[0].events.map((e) => e.type)).toEqual(["snapshot"]);
-    expect(p.sent[0].events[0].payload).toMatchObject({ stats: { kills: 5 }, best: { score: 100 } });
+    // 0.2.0: the run played before connecting is sent as a run (session + delta); the snapshot carries only what no
+    // queued event covers (kills 5 - pending 5 = 0), so nothing is counted twice and the run is not lost
+    expect(p.sent[0].events.map((e) => e.type)).toEqual(["snapshot", "session", "stat", "score"]);
+    expect(p.sent[0].events[0].payload).toMatchObject({ stats: { kills: 0 }, best: { score: 100 } });
     expect(badges).toEqual(["first_run"]);
     await c.endRun({ durationMs: 500, stats: { kills: 2 }, scores: { score: 10 } });
     expect(p.sent).toHaveLength(2);
