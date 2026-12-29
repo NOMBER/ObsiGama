@@ -59,7 +59,7 @@ export function renderNav(parent: HTMLElement, ctx: HubCtx, o: ShellOpts): HTMLE
     const on = s === active;
     const b = list.createEl("button", {
       cls: "og-nav-item" + (on ? " is-active" : ""),
-      attr: { type: "button", role: "listitem", "data-section": s, "data-fk": "nav|" + s, "aria-label": t(NAV_LABEL[s]), title: t(NAV_LABEL[s]), tabindex: on || (!active && s === "home") ? "0" : "-1" },
+      attr: { type: "button", role: "listitem", "data-section": s, "data-fk": "nav|" + s, "aria-label": t(NAV_LABEL[s]), tabindex: on || (!active && s === "home") ? "0" : "-1" },
     });
     if (on) b.setAttribute("aria-current", "page");
     setIcon(b.createSpan({ cls: "og-nav-icon", attr: { "aria-hidden": "true" } }), NAV_ICON[s]);
@@ -82,7 +82,7 @@ export function renderNav(parent: HTMLElement, ctx: HubCtx, o: ShellOpts): HTMLE
   });
   const sl = statusLine(ctx);
   const foot = nav.createDiv({ cls: "og-nav-foot" });
-  const pillEl = foot.createDiv({ cls: `og-conn ${sl.cls}`, attr: { title: t(sl.key) } });
+  const pillEl = foot.createDiv({ cls: `og-conn ${sl.cls}`, attr: { "aria-label": t(sl.key) } });
   pillEl.createSpan({ cls: "og-dot", attr: { "aria-hidden": "true" } });
   pillEl.createSpan({ cls: "og-nav-label", text: t(sl.key) });
   return nav;
@@ -99,7 +99,7 @@ export function renderTopbar(parent: HTMLElement, ctx: HubCtx, o: ShellOpts): HT
     renderBell(actions, ctx, o.bell, () => o.onRedrawBell());
     const b = actions.createEl("button", {
       cls: "og-btn og-account-btn" + (ctx.route().section === "profile" && !ctx.route().profileName ? " is-active" : ""),
-      attr: { type: "button", "aria-label": t("account.menu"), title: t("account.menuTitle"), "aria-haspopup": "menu" },
+      attr: { type: "button", "aria-label": t("account.menuTitle"), "aria-haspopup": "menu" },
     });
     b.createSpan({ cls: "og-account-avatar", text: (st.username ?? "?").slice(0, 1).toUpperCase(), attr: { "aria-hidden": "true" } });
     b.createSpan({ cls: "og-account-name", text: st.username ? "@" + st.username : t("account.account") });

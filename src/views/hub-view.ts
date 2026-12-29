@@ -96,9 +96,17 @@ export class HubView extends ItemView {
       notify,
       openSettings: () => p.openSettings(),
       openGameSettings: (pid: string) => {
-        const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } }).setting;
-        setting?.open();
-        setting?.openTabById(pid);
+        const st = pluginState(this.app, pid);
+        if (!st.installed) { notify(t("lib.settingsMissing")); return; }
+        if (!st.enabled) { notify(t("lib.settingsDisabled")); return; }
+        const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void; pluginTabs?: { id?: string }[] } }).setting;
+        if (!setting?.open || !setting.openTabById) { notify(t("lib.settingsNoTab")); return; }
+        if (Array.isArray(setting.pluginTabs) && !setting.pluginTabs.some((tab) => tab?.id === pid)) {
+          notify(t("lib.settingsNoTab"));
+          return;
+        }
+        setting.open();
+        setting.openTabById(pid);
       },
       gameSync: (pid: string) => (p.api as { gameSync?: { get(id: string): GameSyncHandle | null } }).gameSync?.get(pid) ?? null,
       setOnline: (on) => p.setOnline(on),
@@ -173,6 +181,12 @@ export class HubView extends ItemView {
   refresh(): void {
     setLanguage(this.plugin.settings.language, obsidianLanguage());
     void this.render();
+  }
+
+  /** Called after a game plugin successfully submits new events: invalidate cached profile/stats and redraw if visible. */
+  onGameSynced(): void {
+    for (const pfx of ["profile:", "levels:", "game-ach:", "lb:", "library-ids", "feed:"]) this.data.invalidate(pfx);
+    if (this.containerEl.isShown()) void this.render();
   }
 
   private go(r: Route): void {

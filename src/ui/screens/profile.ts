@@ -160,6 +160,7 @@ function openFriends(el: HTMLElement, ctx: HubCtx, p: Profile): void {
 const ACH_SHOWN = 6;
 /** expanded achievement groups per profile (kept while the hub is open) */
 const openGroups = new Map<string, Set<string>>();
+const openDetails = new Set<string>();
 /** get_profile (migration v7) returns at most this many recent achievements */
 const SERVER_RECENT = 12;
 type AchRow = { game_id: string; ach_id: string; name?: string; icon?: string | null; unlocked_at: string };
@@ -183,6 +184,7 @@ async function renderAchievements(el: HTMLElement, ctx: HubCtx, p: Profile): Pro
   const total = Math.max(p.counts?.achievements ?? 0, recent.length);
   if (total <= ACH_SHOWN) return;
   const more = s.createEl("details", { cls: "og-more-list" });
+  if (openDetails.has(p.id)) more.open = true;
   more.createEl("summary", { text: t("profile.allAchievements", { n: total }) });
   const body = more.createDiv({ cls: "og-ach-all" });
   let loaded = false;
@@ -228,16 +230,19 @@ async function renderAchievements(el: HTMLElement, ctx: HubCtx, p: Profile): Pro
       let filled = false;
       const fill = () => { if (filled) return; filled = true; for (const r of list) achItem(ul, r, allDefs, null, self, ctx); };
       ul.hidden = !isOpen;
+      ul.classList.toggle("og-hidden", !isOpen);
       if (isOpen) fill();
       tog.addEventListener("click", () => {
         const now = tog.getAttribute("aria-expanded") !== "true";
         tog.setAttribute("aria-expanded", String(now));
         if (now) { fill(); opened.add(gid); } else opened.delete(gid);
         ul.hidden = !now;
+        ul.classList.toggle("og-hidden", !now);
       });
     }
   };
-  more.addEventListener("toggle", () => { if (more.open) void load(); });
+  more.addEventListener("toggle", () => { if (more.open) { openDetails.add(p.id); void load(); } else openDetails.delete(p.id); });
+  if (more.open) void load();
 }
 
 async function gameNames(ctx: HubCtx, p: Profile): Promise<(id: string) => string> {

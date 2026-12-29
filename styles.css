@@ -103,7 +103,7 @@
 .og-hub .og-muted { color: var(--og-text-muted); font-size: var(--og-fs-sm); }
 .og-hub .og-pad { padding: var(--og-space-3) 0; }
 .og-hub .og-grow { flex: 1; min-width: 0; }
-.og-hub .og-hidden { display: none; }
+.og-hub .og-hidden, .og-hub [hidden], .og-feed[hidden] { display: none !important; }
 .og-hub .og-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .og-hub .og-error { color: var(--og-danger); }
 .og-hub .og-ok { color: var(--og-success); font-size: var(--og-fs-sm); }

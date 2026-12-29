@@ -63,6 +63,7 @@ export function syncButton(parent: HTMLElement, ctx: HubCtx, item: LibraryItem):
       try { after = await run; } catch { after = safeStatus(h); } finally { inFlight.delete(key); }
       if (ctx.scopeKey() !== scope) { ctx.rerender(); return; } // the account changed meanwhile: no result for it
       const res = syncUi(after, false);
+      for (const pfx of ["profile:", "levels:", "game-ach:", "lb:", "library-ids"]) ctx.data.invalidate(pfx);
       ctx.notify(res === "synced" ? t("sync.doneSynced", { name }) : t(("sync.done." + res) as MessageKey, { name }));
       ctx.rerender();
     },

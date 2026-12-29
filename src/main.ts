@@ -85,6 +85,14 @@ export default class SPlugin extends Plugin {
     }
   }
 
+  /** A game synced new runs/stats: drop cached profile/stats in open hub views so counters update immediately. */
+  onGameSynced(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(HUB_VIEW_TYPE)) {
+      const v = leaf.view;
+      if (v instanceof HubView) v.onGameSynced();
+    }
+  }
+
   async openHub(): Promise<void> {
     const ws = this.app.workspace;
     let leaf = ws.getLeavesOfType(HUB_VIEW_TYPE)[0];
