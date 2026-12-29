@@ -140,11 +140,17 @@ export class SPlatformAPI implements PlatformAPI {
           retryAfterMs: typeof data.retryAfterMs === "number" ? data.retryAfterMs : undefined,
         };
       }
+      const results = (data.results ?? []) as EventResult[];
+      const unlocked = (data.unlocked ?? []) as string[];
+      const badges = (data.badges ?? []) as AwardedBadge[];
+      if (results.some((r) => r.status === "accepted") || unlocked.length || badges.length) {
+        (this.plugin as { onGameSynced?: () => void }).onGameSynced?.();
+      }
       return {
         ok: true,
-        results: (data.results ?? []) as EventResult[],
-        unlocked: (data.unlocked ?? []) as string[],
-        badges: (data.badges ?? []) as AwardedBadge[],
+        results,
+        unlocked,
+        badges,
         stats: (data.stats ?? {}) as Record<string, number | string>,
       };
     } catch (e) {

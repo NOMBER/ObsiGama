@@ -25,7 +25,7 @@ export function button(parent: HTMLElement, o: ButtonOpts): HTMLButtonElement {
   const b = parent.createEl("button", { cls, attr: { type: "button" } });
   if (o.icon) setIcon(b.createSpan({ cls: "og-btn-icon", attr: { "aria-hidden": "true" } }), o.icon);
   if (o.text) b.createSpan({ cls: "og-btn-text", text: o.text });
-  if (o.label) { b.setAttribute("aria-label", o.label); b.setAttribute("title", o.label); }
+  if (o.label) b.setAttribute("aria-label", o.label);
   if (o.disabled) b.disabled = true;
   const onClick = o.onClick;
   if (onClick) {
@@ -138,13 +138,13 @@ export function segmented<T extends string>(parent: HTMLElement, label: string, 
     const on = o.value === value;
     const b = g.createEl("button", {
       cls: "og-seg" + (on ? " is-active" : ""),
-      attr: { type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1" },
+      attr: { type: "button", role: "radio", "aria-checked": String(on), tabindex: on ? "0" : "-1", "data-fk": `seg|${label}|${o.value}` },
     });
     if (o.icon) setIcon(b.createSpan({ cls: "og-btn-icon", attr: { "aria-hidden": "true" } }), o.icon);
     if (o.icon && !o.label) b.setAttribute("aria-label", o.value);
     if (o.label) b.createSpan({ text: o.label });
     if (o.count != null) b.createSpan({ cls: "og-seg-count", text: String(o.count) });
-    if (o.icon && o.label) { b.setAttribute("title", o.label); }
+    if (o.icon && o.label) b.setAttribute("aria-label", o.label);
     b.addEventListener("click", () => onChange(o.value));
     b.addEventListener("keydown", (ev) => {
       const d = ev.key === "ArrowRight" || ev.key === "ArrowDown" ? 1 : ev.key === "ArrowLeft" || ev.key === "ArrowUp" ? -1 : 0;

@@ -16,6 +16,11 @@ shot() { # name width height
     --window-size="$2,$3" --screenshot="$OUT/$1.png" "file://$OUT/page-$1.html?s=$1" >/dev/null 2>&1
   echo "$OUT/$1.png"
 }
-for s in home library library-list catalog game game-achievements game-leaderboards game-offline profile profile-level friends light native ru ru-library empty guest offline network-error many-games auth; do shot "$s" 1280 900; done
+[ "${STAGE4:-}" = 1 ] || for s in home library library-list catalog game game-achievements game-leaderboards game-offline profile profile-level friends light native ru ru-library empty guest offline network-error many-games auth; do shot "$s" 1280 900; done
+if [ "${STAGE4:-}" = 1 ]; then
+  for s in news-feed news-filters news-library news-v7 news-light news-ru news-offline game-updates game-updates-publisher game-updates-v7 game-about-news game-reviews-friends profile-reviews home-news home-news-v7; do shot "$s" 1280 900; done
+  shot news-compact 420 860
+  exit 0
+fi
 shot medium 760 900
 shot compact 420 860

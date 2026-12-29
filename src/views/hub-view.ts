@@ -3,9 +3,11 @@
 // Account isolation: every backend status change that changes the account or the server re-scopes the cache,
 // wipes the auth form, resets the route and the back stack, and bumps the render sequence (stale renders stop).
 import { leaderboardUi } from "../ui/leaderboard";
+import { renderNews, resetNewsUi } from "../ui/screens/news";
 import { ItemView, Notice, type WorkspaceLeaf } from "obsidian";
 import { HUB_VIEW_TYPE, PLATFORM_NAME, RIBBON_ICON } from "../brand";
 import type { CatalogGame } from "../backend";
+import type { GameSyncHandle } from "@obsigama/sdk";
 import { AuthForm } from "../auth-form";
 import { signedOutNotice } from "../account-menu";
 import { trustedImageUrl } from "../image-trust";
@@ -26,7 +28,7 @@ import { renderAuth } from "../ui/screens/auth";
 import { catalogUi, renderCatalog } from "../ui/screens/catalog";
 import { renderDashboard } from "../ui/screens/dashboard";
 import { renderFriends } from "../ui/screens/friends";
-import { renderGame } from "../ui/screens/game";
+import { renderGame, reviewScopeUi } from "../ui/screens/game";
 import { libraryUi, renderLibrary } from "../ui/screens/library";
 import { renderBell, renderNotifications } from "../ui/screens/notifications";
 import { renderProfile } from "../ui/screens/profile";
@@ -40,6 +42,8 @@ export class HubView extends ItemView {
   private router = new Router();
   private data: HubData;
   private renderSeq = 0;
+  /** route of the last render without the game tab: a re-render of the same page keeps its scroll position */
+  private lastPageKey = "";
   private unsub: (() => void) | null = null;
   private lastAuthKey = "";
   private notices: NoticeState = { items: [], unread: 0, at: 0 };
@@ -91,6 +95,20 @@ export class HubView extends ItemView {
       image: (url) => this.safeImage(url),
       notify,
       openSettings: () => p.openSettings(),
+      openGameSettings: (pid: string) => {
+        const st = pluginState(this.app, pid);
+        if (!st.installed) { notify(t("lib.settingsMissing")); return; }
+        if (!st.enabled) { notify(t("lib.settingsDisabled")); return; }
+        const setting = (this.app as unknown as { setting?: { open(): void; openTabById(id: string): void; pluginTabs?: { id?: string }[] } }).setting;
+        if (!setting?.open || !setting.openTabById) { notify(t("lib.settingsNoTab")); return; }
+        if (Array.isArray(setting.pluginTabs) && !setting.pluginTabs.some((tab) => tab?.id === pid)) {
+          notify(t("lib.settingsNoTab"));
+          return;
+        }
+        setting.open();
+        setting.openTabById(pid);
+      },
+      gameSync: (pid: string) => (p.api as { gameSync?: { get(id: string): GameSyncHandle | null } }).gameSync?.get(pid) ?? null,
       setOnline: (on) => p.setOnline(on),
       confirmFallback: () => p.confirmFallback(),
       notices: this.notices,
@@ -113,6 +131,8 @@ export class HubView extends ItemView {
         libraryUi.search = "";
         catalogUi.search = "";
         leaderboardUi.clear();
+        resetNewsUi();
+        reviewScopeUi.friends = false;
       }
       this.notices.items = [];
       this.notices.unread = 0;
@@ -163,6 +183,12 @@ export class HubView extends ItemView {
     void this.render();
   }
 
+  /** Called after a game plugin successfully submits new events: invalidate cached profile/stats and redraw if visible. */
+  onGameSynced(): void {
+    for (const pfx of ["profile:", "levels:", "game-ach:", "lb:", "library-ids", "feed:"]) this.data.invalidate(pfx);
+    if (this.containerEl.isShown()) void this.render();
+  }
+
   private go(r: Route): void {
     if (this.authShown) this.form.clearSecret(); // leaving the form (also shown in place of account pages): the password does not wait there
     // sub-tabs of the same game do not add history entries
@@ -193,6 +219,13 @@ export class HubView extends ItemView {
     const seq = ++this.renderSeq;
     const ctx: HubCtx = { ...this.ctx, alive: () => seq === this.renderSeq };
     const root = this.contentEl;
+    // a re-render of the same page (filter, Load more, a saved form) keeps the scroll position and the focused control
+    const pageKey = JSON.stringify({ ...this.router.current, gameTab: undefined });
+    const samePage = pageKey === this.lastPageKey;
+    this.lastPageKey = pageKey;
+    const keepScroll = samePage ? root.querySelector<HTMLElement>(".og-content")?.scrollTop ?? 0 : 0;
+    const active = activeDocument.activeElement;
+    const focusKey = active && root.contains(active) ? active.closest("[data-fk]")?.getAttribute("data-fk") ?? null : null;
     root.empty();
     root.addClass("s-hub");
     root.addClass("og-hub");
@@ -220,7 +253,9 @@ export class HubView extends ItemView {
     renderNav(app, ctx, opts);
     const main = app.createDiv({ cls: "og-main" });
     renderTopbar(main, ctx, opts);
-    const content = main.createEl("main", { cls: "og-content", attr: { "aria-live": "off" } });
+    const scroller = main.createEl("main", { cls: "og-content", attr: { "aria-live": "off" } });
+    // one page column for every screen: width and centring live here only, so no block's own margin can shift it
+    const content = scroller.createDiv({ cls: "og-page" });
     renderBanners(content, ctx);
     if (this.focusTitle) {
       this.focusTitle = false;
@@ -247,6 +282,7 @@ export class HubView extends ItemView {
     try {
       switch (route.section) {
         case "home": await renderDashboard(content, ctx); break;
+        case "news": await renderNews(content, ctx); break;
         case "library": await renderLibrary(content, ctx); break;
         case "catalog": await renderCatalog(content, ctx); break;
         case "friends": await renderFriends(content, ctx); break;
@@ -262,7 +298,15 @@ export class HubView extends ItemView {
       ]);
     } finally {
       loading.remove();
+      if (ctx.alive()) this.restoreView(scroller, keepScroll, focusKey);
     }
+  }
+
+  private restoreView(scroller: HTMLElement, scrollTop: number, focusKey: string | null): void {
+    if (scrollTop) scroller.scrollTop = scrollTop;
+    if (!focusKey) return;
+    const el = Array.from(this.contentEl.querySelectorAll<HTMLElement>("[data-fk]")).find((e) => e.getAttribute("data-fk") === focusKey);
+    if (el && activeDocument.activeElement !== el && !this.contentEl.contains(activeDocument.activeElement === activeDocument.body ? null : activeDocument.activeElement)) el.focus({ preventScroll: true });
   }
 
   /** The bell (popover, unread count) and the nav badge, without re-rendering the page. */

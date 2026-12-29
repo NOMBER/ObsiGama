@@ -9,6 +9,7 @@ by an agent on its own.
 | I | Reliability & Security | 1.2.0, SDK 0.2.0, migration 7 | **In review** (branch `stage-1-reliability-security`) |
 | II | Global Redesign + full offline library | 2.0.0 | **Draft PR** (branch `stage-2-global-redesign`, depends on PR #1) |
 | III | Game pages, extended catalog, global levels, profiles, achievements | 2.1–2.2 | **Draft PR** (branch `stage-3-game-pages-profiles`, depends on the Stage II PR); levels wait for draft migration v8 |
+| IV-A | News & community feed (game news, updates, patch notes, reviews) | 2.3 | **Draft PR** (branch `stage-4-news-community`, depends on the Stage III PR); official news waits for draft migration v9 |
 | IV | Leaderboards (periods, friends, modes) and friend challenges | 2.3 | All-time boards + friends filter built in Stage III; rest designed (`docs/STAGES_IV_VII.md`) |
 | V | Replay (monthly / yearly summaries) | 2.4 | Design (`docs/STAGES_IV_VII.md`) |
 | VI | Cloud Saves (experimental) | 2.5 | Design draft: `docs/CLOUD_SAVES.md` |
@@ -64,6 +65,17 @@ Branch `stage-3-game-pages-profiles` (from the Stage II branch). Review and merg
 - [x] Profiles: showcase (most played), playtime and badge tiles, level card, privacy settings (existing RPCs)
 - [x] Global XP / levels design (`docs/LEVELS.md`) and DRAFT migration v8 with SQL tests (CI / local only)
 - [ ] Owner: decide on v8 (`docs/DATABASE_MIGRATIONS.md`, "Pending: v8"); until then levels show "pending server update"
+
+## Stage IV-A: News & community feed
+
+Branch `stage-4-news-community` (from the Stage III branch). Review and merge after the Stage III PR.
+
+- [x] News section with filters, keyset pages, empty states, v7 fallback (catalog dates + visible reviews)
+- [x] Game Updates tab, About "Latest news", Reviews All / Friends; Profile Reviews; Home latest news
+- [x] Reviews reuse the existing review system; privacy only from the server (RLS / `can_view_reviews`)
+- [x] Owner / developer publishing with server-side checks (draft v9), ready for a Developer Center
+- [x] Draft migration v9 with rollback and SQL tests (CI / local only)
+- [ ] Owner: decide on v9 (`docs/DATABASE_MIGRATIONS.md`, "Pending: v9"), set publishers, manual check (section 12)
 
 ## Later stages: notes carried from Stage I
 
