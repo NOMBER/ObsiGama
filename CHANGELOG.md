@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0-rc (Unreleased — Stage IV-A.7 Release Candidate)
+## 2.0.0 (2026-12-30)
 
 ### Fixed
 - **Account integrity (SDK 0.2.4):** Account B on a shared device can now independently earn achievements that Account A already unlocked locally (`endRun()` and `unlockAchievement()` check per-account achievement state).

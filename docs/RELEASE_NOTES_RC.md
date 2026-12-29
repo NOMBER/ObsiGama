@@ -7,8 +7,8 @@
 | Plugin | Plugin ID | Version | `minAppVersion` | Bundled SDK | Desktop only |
 |---|---|---|---|---|---|
 | **ObsiGama** (GAMA Hub) | `obsigama` | `2.0.0` | `1.8.7` | `0.2.4` | No |
-| **HELLVAULT** | `vault-shards` | `1.2.0` | `1.4.0` | `0.2.4` | Yes |
-| **Mini Old Games** | `good-old-games` | `1.2.0` | `1.0.0` | `0.2.4` | No |
+| **HELLVAULT** | `vault-shards` | `1.3.0` | `1.4.0` | `0.2.4` | Yes |
+| **Mini Old Games** | `good-old-games` | `1.3.0` | `1.0.0` | `0.2.4` | No |
 
 - Server schema: **v7** (`supabase/migrations/*`). Drafts `v8_levels`, `v9_news_community`, and `20261223100000_grants_hardening` are **not** applied to production.
 
@@ -26,10 +26,10 @@
   - Single tooltip mechanism (`aria-label`) across Library, Profile, Game pages, and navigation (no duplicate native `title` tooltips).
   - Compact gear button on installed games in Library to open the game plugin's Obsidian settings directly.
   - Friends preview in Profile, readable stat tables with zebra striping, per-game "Sync now".
-- **HELLVAULT (`1.2.0`):**
+- **HELLVAULT (`1.3.0`):**
   - Visual folder picker ("Browse…" / "Vault folders") in Kill Log Export (uses desktop Electron folder dialog when available, with built-in in-vault picker as fallback/alternative), keeping the in-vault write boundary, manual path input, "Default" button, CSV formula neutralisation, and no-overwrite protection.
   - Fixed run time attribution when resuming a saved run after restart via Escape (`Game.resume()`).
-- **Mini Old Games (`1.2.0`):**
+- **Mini Old Games (`1.3.0`):**
   - Per-account achievement evaluation so Account B can earn achievements independently on a shared device.
   - Honest aggregate sync status on the Achievements tab.
 

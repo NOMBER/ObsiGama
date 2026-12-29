@@ -24,6 +24,33 @@ playable offline. A game that opts in (its own **Connect to ObsiGama** toggle, o
  └──────────────────────┘proc └──────────────────────────┘       └──────────────────────────┘
 ```
 
+## Accounts, Sync & Local Progress
+
+- **Connecting HELLVAULT and Mini Old Games:** install **HELLVAULT `1.3.0`** (`https://github.com/NOMBER/HELLVAULT`) and/or **Mini Old Games `1.3.0`** (`https://github.com/NOMBER/Mini-Old-Games`), open the game's settings tab (you can also click the gear icon directly in ObsiGama's **Library**), enable **Connect to ObsiGama**, and approve the connection dialog.
+- **Local progress vs. account progress:** each game keeps its own local save (`data.json`) inside your vault so you can always play offline. Cloud sync tracks progress **per ObsiGama account** — switching accounts on the same device never leaks another account's runs, scores, or achievements.
+- **Voluntary import:** connecting a game to an account does **not** automatically upload earlier local progress. Importing previously earned local stats and achievements is a separate, explicit choice (off by default in the consent dialog, or via *Import local progress* in the game's settings).
+- **Offline play:** if you are offline or ObsiGama is disabled, finished runs are stored safely in the game's local sync queue (`obsigama-sync.json`) and delivered once you reconnect — without duplicates or lost runs.
+- **Upgrading without data loss:** when updating ObsiGama, HELLVAULT, or Mini Old Games manually, replace **only** `main.js`, `manifest.json`, and `styles.css`. Never delete `data.json`, `obsigama-sync.json`, `obsigama-runs.json`, `obsigama-sessions.json`, or `kills/`.
+
+## Compatibility Matrix
+
+| Plugin | Plugin ID | Recommended Version | `minAppVersion` | Embedded SDK | Desktop only |
+|---|---|---|---|---|---|
+| **ObsiGama** (GAMA Hub) | `obsigama` | `2.0.0` | `1.8.7` | `0.2.4` | No |
+| **HELLVAULT** | `vault-shards` | `1.3.0` | `1.4.0` | `0.2.4` | Yes |
+| **Mini Old Games** | `good-old-games` | `1.3.0` | `1.0.0` | `0.2.4` | No |
+
+> **Account isolation guarantee:** guaranteed per-account isolation is verified for integrations using **SDK `0.2.4`** (HELLVAULT `1.3.0` and Mini Old Games `1.3.0`). Third-party game plugins still using older SDK versions (≤ `0.2.2`) are not fully compatible and may upload device-wide local totals upon consent.
+
+## Known Limitations
+
+- Friend list is capped at 50 entries on server schema v7.
+- Server schema v7 does not store a separate run outcome field (`victory`/`defeat`/`abandoned`).
+- HELLVAULT Kill Log export writes only to folders inside the Obsidian vault (external paths are rejected by design).
+- The Supabase session token is stored as plain JSON in `<vault>/.obsidian/plugins/obsigama/data.json` (standard Obsidian plugin storage; see [`docs/TOKEN_STORAGE.md`](docs/TOKEN_STORAGE.md)).
+- Two dev-only npm audit advisories (`minimatch` 9.0.9 inside `eslint-plugin-n`/`obsidianmd` and `jsdom`/`parse5`) are deferred; neither is bundled into production `main.js`.
+- The headless-Chrome 360 px CI layout check occasionally flakes on CI runners (3/3 clean locally; no layout defect found).
+
 ## Manual installation & upgrading (Release Candidate / local builds)
 
 1. Download or build `main.js`, `manifest.json`, and `styles.css` (`npm ci && npm run build`).
