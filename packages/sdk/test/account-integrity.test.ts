@@ -223,23 +223,23 @@ describe("game-sync handle (Library 'Sync now')", () => {
         { id: "claim2", name: "Claim 2", rule: { claim: true } },
       ],
     };
-    const c = await SClient.create({ plugin: pluginWith(h.api), manifest: M2, storage: memoryStorage() });
+    const c = await SClient.create({ plugin, manifest: M2, storage: memoryStorage(), platform: () => h.api, setTimer: () => 0, clearTimer: () => {}, log: () => {} });
     await c.setConnect(true);
     await c.endRun({ durationMs: 1000, stats: { kills: 1 }, achievements: ["claim1"] });
     c.unlockAchievement("claim2");
     await c.syncNow();
-    expect([...srv.get("srv:a").ach].sort()).toEqual(["claim1", "claim2"]);
+    expect([...srv.get("a").ach].sort()).toEqual(["claim1", "claim2"]);
 
     // Switch to B without importing A's progress
-    h.signIn("b");
+    h.as("b");
     await c.syncNow();
-    expect([...srv.get("srv:b").ach]).toEqual([]);
+    expect([...srv.get("b").ach]).toEqual([]);
 
     // B plays and independently earns the same achievements on the same device
     await c.endRun({ durationMs: 2000, stats: { kills: 1 }, achievements: ["claim1"] });
     c.unlockAchievement("claim2");
     await c.syncNow();
-    expect([...srv.get("srv:b").ach].sort()).toEqual(["claim1", "claim2"]);
+    expect([...srv.get("b").ach].sort()).toEqual(["claim1", "claim2"]);
 
     // A second run for B with the same achievement does not re-send it
     const beforeCount = h.sent.filter((b) => b.auth === "srv:b").flatMap((b) => b.events).filter((e) => e.type === "achievement").length;
