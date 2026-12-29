@@ -49,7 +49,7 @@ describe("IV-A.7 1.1: Achievement group collapse", () => {
       ...Array.from({ length: 6 }, (_, i) => ({ game_id: "mini-old-games", ach_id: `m${i}`, name: `MOG ${i}`, icon: "🕹️", unlocked_at: iso(10 + i) })),
     ];
     const h = await open({
-      me: A, catalog,
+      user: A, catalog,
       profiles: {
         alice: profileOf({
           counts: { runs: 5, games: 2, achievements: 12, friends: 0 },
@@ -118,7 +118,7 @@ describe("IV-A.7 1.1: Achievement group collapse", () => {
 describe("IV-A.7 1.2: No duplicate tooltips", () => {
   it("no button in Library, Profile, or Game screen has both title and aria-label", async () => {
     const h = await open({
-      me: A, catalog, installed: ["vault-shards", "good-old-games"], enabled: ["vault-shards", "good-old-games"],
+      user: A, catalog, installed: ["vault-shards", "good-old-games"], enabled: ["vault-shards", "good-old-games"],
       profiles: { alice: profileOf() },
     });
     for (const r of [
@@ -147,7 +147,7 @@ describe("IV-A.7 1.3: Game settings gear button in Library", () => {
   it("shows gear button for installed enabled games (HELLVAULT & MOG), opens settings tab, handles missing/disabled/no-tab", async () => {
     const opened: string[] = [];
     const h = await open(
-      { me: A, catalog, installed: ["vault-shards", "good-old-games", "plain-plugin"], enabled: ["vault-shards", "good-old-games"], profiles: { alice: profileOf() } },
+      { user: A, catalog, installed: ["vault-shards", "good-old-games", "plain-plugin"], enabled: ["vault-shards", "good-old-games"], profiles: { alice: profileOf() } },
       (f) => {
         (f.app as Record<string, unknown>).setting = {
           pluginTabs: [{ id: "vault-shards" }, { id: "good-old-games" }],
@@ -181,7 +181,7 @@ describe("IV-A.7 2.2: Hub cache invalidation on game sync", () => {
   it("onGameSynced invalidates profile cache so updated run counts appear immediately", async () => {
     let runs = 0;
     const h = await open({
-      me: A, catalog, installed: ["vault-shards"], enabled: ["vault-shards"],
+      user: A, catalog, installed: ["vault-shards"], enabled: ["vault-shards"],
       profiles: { alice: profileOf({ counts: { runs: 0, games: 1, achievements: 0, friends: 0 } }) },
     }, (f) => {
       const origProfile = f.backend.profile.bind(f.backend);
@@ -191,13 +191,14 @@ describe("IV-A.7 2.2: Hub cache invalidation on game sync", () => {
       });
     });
     await h.go({ section: "profile", profileName: "Alice" });
-    expect(h.el.querySelector(".og-stat-value")?.textContent).toBe("0");
+    const runsVal = () => [...h.el.querySelectorAll(".og-stat")].find((n) => n.textContent?.includes("Runs"))?.querySelector(".og-stat-value")?.textContent;
+    expect(runsVal()).toBe("0");
 
     // Game finishes a run and syncs to server
     runs = 1;
     h.view.onGameSynced();
     await settle();
-    expect(h.el.querySelector(".og-stat-value")?.textContent).toBe("1");
+    expect(runsVal()).toBe("1");
   });
 
   it("Sync now button invalidates profile cache before rerender", async () => {
@@ -211,7 +212,7 @@ describe("IV-A.7 2.2: Hub cache invalidation on game sync", () => {
       onStatus: () => () => {},
     });
     const h = await open({
-      me: A, catalog, installed: ["vault-shards"], enabled: ["vault-shards"],
+      user: A, catalog, installed: ["vault-shards"], enabled: ["vault-shards"],
       profiles: { alice: profileOf({ games: [{ game_id: "hellvault", name: "HELLVAULT", icon_url: null, runs: 0, playtime_ms: 0, last_played_at: null, achievements: 0, achievements_total: 21, stats: {}, best: {} }] }) },
     }, (f) => {
       (f.plugin.api as unknown as { gameSync: GameSyncRegistry }).gameSync = reg;
